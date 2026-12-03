@@ -10,6 +10,8 @@
 //                                       are decade, kind, language, library, subject)
 //   api.php?title=9243                  (a title and its items)
 //   api.php?item=222763                 (an item, its articles and its pages)
+//   api.php?item=55127&plates           (the item's plates and the articles that cite
+//                                       them, with rows for BioStor; see plates.php)
 //   api.php?part=431953                 (an article and its pages)
 //   api.php?bbox=29,-26,32,-22         (pages with a latitude and longitude pair in their
 //                                       text in an area, west,south,east,north, grouped
@@ -23,6 +25,7 @@ error_reporting(E_ALL);
 
 require_once (dirname(__FILE__) . '/search.php');
 require_once (dirname(__FILE__) . '/records.php');
+require_once (dirname(__FILE__) . '/plates.php');
 
 //----------------------------------------------------------------------------------------
 function send_json($status, $obj, $type = 'application/ld+json')
@@ -60,6 +63,20 @@ function main()
 		{
 			$title = get_title((int)$_GET['title']);
 			$title ? send_json(200, $title) : send_json(404, array('error' => 'No such title'));
+		}
+		catch (Exception $e)
+		{
+			send_json(502, array('error' => $e->getMessage()));
+		}
+		return;
+	}
+
+	if (isset($_GET['item']) && isset($_GET['plates']))
+	{
+		try
+		{
+			$plates = item_plates((int)$_GET['item']);
+			$plates ? send_json(200, $plates, 'application/json') : send_json(404, array('error' => 'No such item'));
 		}
 		catch (Exception $e)
 		{
