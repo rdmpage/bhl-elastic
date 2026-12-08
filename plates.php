@@ -18,7 +18,14 @@
 //   so they only make possible links (possiblePlates), not rows for BioStor.
 //   So do mentions that look like citations (is_citation()), whether of plates in other
 //   works or a cross-reference to a plate of another article in this item.
-// - An orphan plate is one with no sure mention.
+// - Plates usually run in article order: the first article's plates, then the next's,
+//   each article's in a block. A mention that breaks this is mostly a citation the
+//   check above misses ("Gay, Fauna Chilena, Pl. III", in item 44059) or a
+//   cross-reference to another article's plate. So each article keeps one block of
+//   plates, the blocks in article order, chosen to keep the most sure mentions
+//   (plates_in_sequence()); links left out go to outOfSequence. Some volumes aren't in
+//   this order (item 55127), so it's only used if it keeps 80% of sure mentions.
+// - An orphan plate is one no article keeps.
 // - Modern volumes number each article's plates from 1 (repeatedNumbers). A mention
 //   then means the plate with that number in its article, or else the nearest with no
 //   other article between; if there is none (often the article's plates have no plate
@@ -38,12 +45,15 @@
 //              are 0 to n-1, so the first plate goes at n, the next at n+1, ..., in
 //              order of plate number. Each has how many mentions back it and up to three
 //              of them (page and text), to check by eye.
-//   toCheck    possiblePlates (links from weak mentions only), orphanPlates (plates no
+//   toCheck    possiblePlates (links from weak mentions only), outOfSequence (sure
+//              links out of article order, with the article that has the plate, if
+//              any), orphanPlates (plates no
 //              article mentions), mentionsOutsideArticles (often an article that is
 //              missing, or attached to the wrong pages), unresolvedMentions,
 //              unlabelledIllustrations, and explanations (the item's "List of
 //              Illustrations" pages, with their text), for a later step such as an LLM.
-//   plateNumbering, plates   how the item numbers its plates, and every plate's pages.
+//   plateNumbering, plates   how the item numbers its plates (and whether in article
+//              order: inArticleOrder, sureMentionsInOrder), and every plate's pages.
 
 require_once (dirname(__FILE__) . '/config.inc.php');
 require_once (dirname(__FILE__) . '/elastic.php');
@@ -242,6 +252,121 @@ function pages_text($pageids)
 }
 
 //----------------------------------------------------------------------------------------
+// Which plates each article keeps (PartID => plate id => true), given its links
+// (PartID => plate id => mentions), the articles' spans (PartID => [first, last]
+// sequence) and how many plates there are (ids 1..$n, in the order they are in the
+// item). Each article keeps one block of plate ids, the blocks in the order of the
+// articles, chosen to keep the most sure mentions; a plate in a block that the article
+// has no sure mention of costs PLATE_GAP. A dynamic programme over articles and plates.
+define('PLATE_GAP', 2);
+define('IN_ORDER', 0.8);
+
+function plates_in_sequence($links, $span, $n)
+{
+	$order = array();
+	foreach ($links as $partid => $by_plate)
+	{
+		if (isset($span[$partid]))
+		{
+			$order[] = $partid;
+		}
+	}
+	usort($order, function ($a, $b) use ($span) {
+		return $span[$a][0] - $span[$b][0] ?: $span[$a][1] - $span[$b][1] ?: $a - $b;
+	});
+
+	// For each article, prefix sums of what each plate is worth: its sure mentions, or
+	// -PLATE_GAP if none
+	$sum = array();
+	foreach ($order as $i => $partid)
+	{
+		$sum[$i] = array(0);
+		for ($id = 1; $id <= $n; $id++)
+		{
+			$score = 0;
+			if (isset($links[$partid][$id]))
+			{
+				foreach ($links[$partid][$id] as $m)
+				{
+					$score += ($m['styleMatches'] && !$m['citation']) ? 1 : 0;
+				}
+			}
+			$sum[$i][$id] = $sum[$i][$id - 1] + ($score > 0 ? $score : -PLATE_GAP);
+		}
+	}
+
+	// best[i][p]: the most the first i articles can keep using plates 1..p
+	$best = array(array_fill(0, $n + 1, 0));
+	$choice = array();
+	foreach ($order as $i => $partid)
+	{
+		$row = array(0);
+		for ($p = 1; $p <= $n; $p++)
+		{
+			$value = max($row[$p - 1], $best[$i][$p]);
+			$pick = null;
+			for ($l = 1; $l <= $p; $l++)
+			{
+				$v = $best[$i][$l - 1] + $sum[$i][$p] - $sum[$i][$l - 1];
+				if ($v > $value)
+				{
+					$value = $v;
+					$pick = $l;
+				}
+			}
+			$row[$p] = $value;
+			$choice[$i][$p] = $pick;
+		}
+		$best[] = $row;
+	}
+
+	// Back from the last article, finding each one's block
+	$kept = array();
+	$p = $n;
+	for ($i = count($order) - 1; $i >= 0; $i--)
+	{
+		// Skip plates this article's best doesn't use
+		while ($p > 0 && $best[$i + 1][$p] == $best[$i + 1][$p - 1])
+		{
+			$p--;
+		}
+		if ($p > 0 && $best[$i + 1][$p] != $best[$i][$p] && $choice[$i][$p] !== null)
+		{
+			$partid = $order[$i];
+			$l = $choice[$i][$p];
+			for ($id = $l; $id <= $p; $id++)
+			{
+				if ($sum[$i][$id] > $sum[$i][$id - 1])
+				{
+					$kept[$partid][$id] = true;
+				}
+			}
+			$p = $l - 1;
+		}
+	}
+
+	// Articles that start on the same page (BHL sometimes has an article twice) share
+	// their plates
+	foreach ($order as $a)
+	{
+		foreach ($order as $b)
+		{
+			if ($a != $b && isset($kept[$b]) && $span[$a][0] == $span[$b][0])
+			{
+				foreach ($kept[$b] as $id => $yes)
+				{
+					if (isset($links[$a][$id]))
+					{
+						$kept[$a][$id] = true;
+					}
+				}
+			}
+		}
+	}
+	return $kept;
+}
+
+//----------------------------------------------------------------------------------------
 // An item's plates and the articles they belong to, or null if we don't have the item
 function item_plates($itemid)
 {
@@ -413,7 +538,6 @@ function item_plates($itemid)
 	$links = array();       // PartID => plate id => mentions
 	$unassigned = array();
 	$unresolved = array();
-	$mentioned = array();   // plate ids with a sure mention
 	foreach ($rows as $r)
 	{
 		if (isset($plate_of[$r->PageID]) || !isset($text[$r->PageID]))
@@ -451,10 +575,6 @@ function item_plates($itemid)
 						continue;
 					}
 					$links[$partid][$id][] = $mention;
-					if ($sure)
-					{
-						$mentioned[$id] = true;
-					}
 				}
 			}
 			else
@@ -464,6 +584,53 @@ function item_plates($itemid)
 			}
 		}
 	}
+
+	// Plates run in article order: in a volume, the first article's plates come first,
+	// then the next article's, and an article's plates are in a block. Mentions that break
+	// this are mostly citations of plates in other works ("Gay, Fauna Chilena, Pl. III")
+	// or cross-references to another article's plates. So each article keeps one block of
+	// its plates, the blocks in the order of the articles, chosen to keep the most sure
+	// mentions; a plate in a block that the article doesn't mention costs GAP mentions,
+	// so a block isn't stretched to take in a stray plate. Links left out are returned as
+	// outOfSequence, to check.
+	// Not every volume is in this order (in item 55127 Pl. VII is an article's near the
+	// end), so it is only used if it keeps most (IN_ORDER) of the sure mentions.
+	$kept = plates_in_sequence($links, $span, count($plates));
+	$sure_count = function ($mentions) {
+		return count(array_filter($mentions, function ($m) { return $m['styleMatches'] && !$m['citation']; }));
+	};
+	$total = 0;
+	$in_order = 0;
+	foreach ($links as $partid => $by_plate)
+	{
+		foreach ($by_plate as $id => $mentions)
+		{
+			$n = $sure_count($mentions);
+			$total += $n;
+			$in_order += isset($kept[$partid][$id]) ? $n : 0;
+		}
+	}
+	$article_order = $total > 0 && $in_order >= IN_ORDER * $total;
+	if (!$article_order)
+	{
+		$kept = array();
+		foreach ($links as $partid => $by_plate)
+		{
+			foreach ($by_plate as $id => $mentions)
+			{
+				if ($sure_count($mentions) > 0)
+				{
+					$kept[$partid][$id] = true;
+				}
+			}
+		}
+	}
+	$mentioned = array();
+	foreach ($kept as $partid => $ids)
+	{
+		$mentioned += $ids;
+	}
+	$out_of_sequence = array();
 
 	// Each article's plates. A link is sure if a mention numbers the plate as the item
 	// does (roman or arabic) and isn't a citation; mentions numbered the other way are
@@ -487,6 +654,31 @@ function item_plates($itemid)
 			foreach ($mentions as $mention)
 			{
 				$sure = $sure || ($mention['styleMatches'] && !$mention['citation']);
+			}
+			if ($sure && !isset($kept[$partid][$id]))
+			{
+				$owner = null;
+				foreach ($kept as $other => $ids)
+				{
+					if (isset($ids[$id]) && isset($parts[$other]))
+					{
+						$owner = $parts[$other]['BioStor'] !== null ? $parts[$other]['BioStor'] : 'PartID ' . $other;
+					}
+				}
+				$out_of_sequence[] = array(
+					'BioStor'  => $parts[$partid]['BioStor'],
+					'PartID'   => $partid,
+					'title'    => $parts[$partid]['title'],
+					'plate'    => $plates[$id]['label'],
+					'PageIDs'  => array_map(function ($p) { return $p['PageID']; }, $plates[$id]['pages']),
+					'why'      => $owner !== null
+						? 'out of order with the other articles\' plates; article ' . $owner . ' has this plate'
+						: 'out of order with this article\'s other plates, or with the other articles\' plates',
+					'mentions' => array_map(function ($m) {
+						return array('PageID' => $m['PageID'], 'page' => $m['pageNumber'], 'text' => $m['text']);
+					}, $mentions),
+				);
+				continue;
 			}
 
 			$pages = array();
@@ -597,6 +789,7 @@ function item_plates($itemid)
 		'articles' => $articles,
 		'toCheck'  => array(
 			'possiblePlates' => $possible,
+			'outOfSequence'  => $out_of_sequence,
 			'orphanPlates'   => array_map($plate_summary, $orphans),
 			'mentionsOutsideArticles' => array_map(function ($m) {
 				return array('plate' => $m['label'], 'PageID' => $m['PageID'], 'page' => $m['pageNumber'], 'text' => $m['text']);
@@ -611,6 +804,8 @@ function item_plates($itemid)
 			'style'    => $item_style,
 			'word'     => $item_family,
 			'restartsInEachArticle' => count($by_number) < count($plates),
+			'inArticleOrder' => $article_order,
+			'sureMentionsInOrder' => $in_order . ' of ' . $total,
 		),
 		'plates' => array_values($plates),
 	);
