@@ -1808,12 +1808,16 @@ function display_map_results($q, $bbox, $from, $near = false)
 
 //----------------------------------------------------------------------------------------
 // A link to a place in the taxon browser
-function taxa_url($path, $q = '', $from = 0)
+function taxa_url($path, $q = '', $from = 0, $mentions = false)
 {
 	$params = array('taxon' => (string)$path);
 	if ($q != '')
 	{
 		$params['q'] = $q;
+	}
+	if ($mentions)
+	{
+		$params['mentions'] = 1;
 	}
 	if ($from > 0)
 	{
@@ -1850,7 +1854,9 @@ function display_taxon_name($taxon, $with_rank = true)
 // search_taxon()'s JSON-LD, as api.php?taxon= gives). $q narrows both to pages with those
 // words. $name goes to the taxon a name places in CoL (or, for a homonym, offers each);
 // if the name is a synonym, the page says so ($as, the name the reader asked for).
-function display_taxa($path, $q, $from, $name = '', $as = '')
+// With $mentions, the results are the pages naming the taxon by any of its names,
+// instead of those about it.
+function display_taxa($path, $q, $from, $name = '', $as = '', $mentions = false)
 {
 	global $config;
 
@@ -1879,7 +1885,7 @@ function display_taxa($path, $q, $from, $name = '', $as = '')
 
 	try
 	{
-		$list = json_decode(json_encode(search_taxon($path, $q, $from, $size)));
+		$list = json_decode(json_encode(search_taxon($path, $q, $from, $size, 3, $mentions)));
 	}
 	catch (Exception $e)
 	{
@@ -2016,7 +2022,14 @@ function display_taxa($path, $q, $from, $name = '', $as = '')
 		$count = count($list->itemListElement);
 		$n     = $list->numberOfItems;
 
-		echo '<p class="results-summary">' . number_format($n) . ' article' . ($n == 1 ? '' : 's') . ' or volume' . ($n == 1 ? '' : 's') . ' with pages about ' . display_taxon_name($node);
+		// About it (what its pages are mostly about) or naming it (by any name)
+		echo '<p class="taxon-views">';
+		echo $mentions ? '<a href="' . htmlspecialchars(taxa_url($path, $q)) . '">About it</a>' : '<b>About it</b>';
+		echo ' · ';
+		echo $mentions ? '<b>Naming it</b>' : '<a href="' . htmlspecialchars(taxa_url($path, $q, 0, true)) . '">Naming it</a>';
+		echo ' <span class="taxon-rank">(by its accepted name or a synonym)</span></p>';
+
+		echo '<p class="results-summary">' . number_format($n) . ' article' . ($n == 1 ? '' : 's') . ' or volume' . ($n == 1 ? '' : 's') . ' with pages ' . ($mentions ? 'naming ' : 'about ') . display_taxon_name($node, false);
 		if ($count > 0)
 		{
 			echo ', showing ' . number_format($from + 1) . '–' . number_format($from + $count);
@@ -2025,6 +2038,10 @@ function display_taxa($path, $q, $from, $name = '', $as = '')
 		if ($q != '')
 		{
 			$api['q'] = $q;
+		}
+		if ($mentions)
+		{
+			$api['mentions'] = 1;
 		}
 		echo ' · <a href="api.php?' . htmlspecialchars(http_build_query($api)) . '">JSON-LD</a></p>';
 
@@ -2041,8 +2058,8 @@ function display_taxa($path, $q, $from, $name = '', $as = '')
 		}
 
 		echo '<div class="pager">';
-		echo '<span>' . ($from > 0 ? '<a href="' . htmlspecialchars(taxa_url($path, $q, max(0, $from - $size))) . '">← Previous</a>' : '') . '</span>';
-		echo '<span>' . ($from + $size < $n ? '<a href="' . htmlspecialchars(taxa_url($path, $q, $from + $size)) . '">Next →</a>' : '') . '</span>';
+		echo '<span>' . ($from > 0 ? '<a href="' . htmlspecialchars(taxa_url($path, $q, max(0, $from - $size), $mentions)) . '">← Previous</a>' : '') . '</span>';
+		echo '<span>' . ($from + $size < $n ? '<a href="' . htmlspecialchars(taxa_url($path, $q, $from + $size, $mentions)) . '">Next →</a>' : '') . '</span>';
 		echo '</div>';
 	}
 
@@ -2434,7 +2451,7 @@ function main()
 		$name  = isset($_GET['name']) ? trim($_GET['name']) : '';
 		$as    = isset($_GET['as']) ? trim($_GET['as']) : '';
 
-		display_taxa(parse_taxon_path($_GET['taxon']), $query, $from, $name, $as);
+		display_taxa(parse_taxon_path($_GET['taxon']), $query, $from, $name, $as, !empty($_GET['mentions']));
 		exit(0);
 	}
 

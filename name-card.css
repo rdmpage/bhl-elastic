@@ -1,0 +1,108 @@
+/* name-card.css: the card name-card.js opens for a scientific name in the viewer */
+
+.name-card {
+	--name-card-bg: #ffffff;
+	--name-card-text: #222222;
+	--name-card-muted: #666666;
+	--name-card-border: #d0d0d0;
+	--name-card-link: #2563eb;
+	position: fixed;
+	z-index: 30;
+	width: 24em;
+	max-width: calc(100vw - 16px);
+	max-height: calc(100vh - 16px);
+	overflow-y: auto;
+	box-sizing: border-box;
+	padding: 0.6em 0.8em 0.5em 0.8em;
+	background-color: var(--name-card-bg);
+	color: var(--name-card-text);
+	border: 1px solid var(--name-card-border);
+	border-radius: 6px;
+	box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
+	font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+	text-align: left;
+}
+
+@media (prefers-color-scheme: dark) {
+	.name-card {
+		--name-card-bg: #262626;
+		--name-card-text: #e6e6e6;
+		--name-card-muted: #a3a3a3;
+		--name-card-border: #3a3a3a;
+		--name-card-link: #60a5fa;
+	}
+}
+
+.name-card[hidden] {
+	display: none;
+}
+
+.name-card a {
+	color: var(--name-card-link);
+	text-decoration: none;
+}
+
+.name-card a:hover {
+	text-decoration: underline;
+}
+
+.name-card-close {
+	float: right;
+	margin: -0.3em -0.4em 0 0.4em;
+	padding: 0 0.3em;
+	font: inherit;
+	font-size: 1.3em;
+	line-height: 1;
+	color: var(--name-card-muted);
+	background: none;
+	border: none;
+	cursor: pointer;
+}
+
+.name-card-name {
+	margin: 0 0 0.3em 0;
+	font-size: 1.05em;
+	font-style: italic;
+	font-weight: 600;
+}
+
+.name-card-terms {
+	font-style: normal;
+	font-weight: normal;
+	color: var(--name-card-muted);
+}
+
+.name-card-taxon + .name-card-taxon {
+	margin-top: 0.5em;
+	padding-top: 0.5em;
+	border-top: 1px solid var(--name-card-border);
+}
+
+.name-card p {
+	margin: 0.25em 0;
+}
+
+.name-card-lineage {
+	font-size: 0.85em;
+	color: var(--name-card-muted);
+}
+
+.name-card-lineage a {
+	color: var(--name-card-muted);
+	white-space: nowrap;
+}
+
+.name-card-lineage a:hover {
+	color: var(--name-card-text);
+}
+
+.name-card-links,
+.name-card-search {
+	font-size: 0.9em;
+}
+
+.name-card-search {
+	margin-top: 0.5em !important;
+	padding-top: 0.4em;
+	border-top: 1px solid var(--name-card-border);
+}

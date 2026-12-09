@@ -434,8 +434,9 @@ function parse_bbox($value)
 //----------------------------------------------------------------------------------------
 // The query for text search (see search_text()), and for the map (see map_grid()):
 // pages with the words of $q, and, with $bbox, a point in that area, and, with $taxon (a
-// path, see parse_taxon_path()), about that taxon or one below it
-function text_query($q, $bbox = null, $taxon = null)
+// path, see parse_taxon_path()), about that taxon or one below it, and, with $name_id
+// (an accepted CoL ID), naming that taxon by any of its names (name_ids)
+function text_query($q, $bbox = null, $taxon = null, $name_id = null)
 {
 	$query = array(
 		'bool' => array(
@@ -466,6 +467,11 @@ function text_query($q, $bbox = null, $taxon = null)
 	if ($taxon)
 	{
 		$query['bool']['filter'][] = array('term' => array('about_path' => $taxon));
+	}
+
+	if ($name_id)
+	{
+		$query['bool']['filter'][] = array('term' => array('name_ids' => $name_id));
 	}
 
 	return $query;
@@ -558,8 +564,9 @@ function map_grid($q, $bbox, $zoom)
 // With $bbox (see parse_bbox()), only pages with a point (a latitude and longitude pair
 // in their text, see geotag.php) in that area; $q can then be empty, for all of them,
 // newest first. Likewise with $taxon (see parse_taxon_path()), only pages about that
-// taxon or one below it.
-function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = null, $taxon = null)
+// taxon or one below it, and with $name_id (an accepted CoL ID), only pages naming that
+// taxon, by its accepted name or a synonym.
+function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = null, $taxon = null, $name_id = null)
 {
 	global $config;
 
@@ -570,7 +577,7 @@ function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = n
 	$query = array(
 		'from' => $from,
 		'size' => $size,
-		'query' => text_query($q, $bbox, $taxon),
+		'query' => text_query($q, $bbox, $taxon, $name_id),
 		'_source' => false,
 		'collapse' => array(
 			'field' => 'group',
@@ -630,7 +637,7 @@ function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = n
 	}
 	else
 	{
-		$list->name = $taxon ? 'Pages about a taxon' : 'Pages with points in an area';
+		$list->name = $name_id ? 'Pages naming a taxon' : ($taxon ? 'Pages about a taxon' : 'Pages with points in an area');
 	}
 	$list->numberOfItems = $resp[1]->aggregations->groups->value;
 	$list->itemListElement = array();
@@ -1122,10 +1129,21 @@ function taxon_node($q, $path, $max_children = 200)
 //----------------------------------------------------------------------------------------
 // Pages about a taxon (at $path or below; see taxon_node()), grouped into articles and
 // volumes as for text search, with the taxon and its place in the tree as the list's
-// about. $q narrows them to pages with those words.
-function search_taxon($path, $q = '', $from = 0, $size = 20, $pages_per_result = 3)
+// about. $q narrows them to pages with those words. With $mentions, instead the pages
+// naming the taxon itself, by its accepted name or any synonym (name_ids), whatever
+// they are about; names are matched to species and genera far more than to higher
+// taxa, so this suits those.
+function search_taxon($path, $q = '', $from = 0, $size = 20, $pages_per_result = 3, $mentions = false)
 {
-	$list = search_text($q, $from, $size, $pages_per_result, null, $path);
+	if ($path && $mentions)
+	{
+		$ids = explode('/', $path);
+		$list = search_text($q, $from, $size, $pages_per_result, null, null, end($ids));
+	}
+	else
+	{
+		$list = search_text($q, $from, $size, $pages_per_result, null, $path);
+	}
 
 	if (!$path)
 	{
@@ -1228,20 +1246,20 @@ function taxon_paths_for_name($name)
 //----------------------------------------------------------------------------------------
 // What the Catalogue of Life makes of a name printed in BHL, as JSON-LD: an ItemList
 // (named by the name) of the taxa it can be, each the accepted Taxon with its lineage
-// (see taxa_for_printed_name()). With $pageid (BHL's PageID), a homonym is narrowed to
-// the taxa that page was resolved to (its name_ids), if any. Empty if CoL does not
-// have the name.
-function name_to_jsonld($name, $pageid = 0)
+// (see taxa_for_printed_name()). With $context, a page or part ("page_123", "part_45",
+// as in the index), a homonym is narrowed to the taxa it was resolved to there (its
+// name_ids), if any. Empty if CoL does not have the name.
+function name_to_jsonld($name, $context = '')
 {
 	global $config;
 
 	$taxa = taxa_for_printed_name(name_records($name));
 
-	if ($pageid && count($taxa) > 1)
+	if ($context && preg_match('/^(page|part)_\d+$/', $context) && count($taxa) > 1)
 	{
 		$elastic = new ElasticSearch($config['elastic_options']);
-		$docs = fetch_docs($elastic, array('page_' . $pageid), array('name_ids'));
-		$page_ids = isset($docs['page_' . $pageid]->name_ids) ? $docs['page_' . $pageid]->name_ids : array();
+		$docs = fetch_docs($elastic, array($context), array('name_ids'));
+		$page_ids = isset($docs[$context]->name_ids) ? $docs[$context]->name_ids : array();
 
 		$on_page = array_filter($taxa, function ($taxon) use ($page_ids) {
 			return in_array(basename($taxon->id), $page_ids);

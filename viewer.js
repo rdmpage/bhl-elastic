@@ -420,7 +420,9 @@
 	}
 
 	// Mark the names on a page, beneath the places: new names outlined, others
-	// underlined faintly; each searches the index for the name
+	// underlined faintly. Each opens a card saying what the Catalogue of Life makes of
+	// it (name-card.js, if the page has it), or else searches the index for the name;
+	// with a modifier key held, it is an ordinary link to the search.
 	function draw_names(page) {
 		if (page.names_el || !page.names || page.names.length === 0 || !page.width || !page.height) {
 			return;
@@ -428,8 +430,13 @@
 		var layer = document.createElement('div');
 		layer.className = 'viewer-names';
 		page.names.forEach(function (name) {
-			var title = name.name + (name.terms.length ? ' (' + name.terms.join(', ') + ')' : '') + ': search for this name';
+			var card = !!window.NameCard;
+			var title = name.name + (name.terms.length ? ' (' + name.terms.join(', ') + ')' : '') + (card ? ': about this name' : ': search for this name');
 			var href = './?q=' + encodeURIComponent(name.name);
+			// The page's PageID, from its stable link (?page=PageID), to narrow a homonym
+			// to what this page was resolved to
+			var m = (page.link || '').match(/[?&]page=(\d+)/);
+			var context = m ? { page: m[1] } : null;
 			name.boxes.forEach(function (box) {
 				var a = document.createElement('a');
 				a.href = href;
@@ -437,6 +444,15 @@
 				a.setAttribute('aria-label', title);
 				if (name.is_new) {
 					a.className = 'viewer-name-new';
+				}
+				if (card) {
+					a.addEventListener('click', function (event) {
+						if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+							return;
+						}
+						event.preventDefault();
+						window.NameCard.open(name.name, context, a, { terms: name.terms });
+					});
 				}
 				a.style.left = (box[0] / page.width * 100) + '%';
 				a.style.top = (box[1] / page.height * 100) + '%';

@@ -26,8 +26,10 @@
 //   api.php?name=Pinna+pectinata       (what the Catalogue of Life makes of a name printed
 //                                       in BHL: the taxa it can be, each the accepted
 //                                       taxon with its lineage; a synonym's alternateName
-//                                       and description say so; add page=N to narrow a
-//                                       homonym to what that page was resolved to)
+//                                       and description say so; add page=N (or part=N)
+//                                       to narrow a homonym to what that page (or
+//                                       article) was resolved to)
+//   api.php?taxon=CS5HF/N&mentions=1     (pages naming the taxon, by any of its names)
 //   api.php?part=431953&format=csl      (the article as CSL-JSON, for citations; also
 //                                       sent for Accept: application/vnd.citationstyles.csl+json)
 
@@ -66,6 +68,22 @@ function main()
 	$from  = isset($_GET['from']) ? max(0, (int)$_GET['from']) : 0;
 	$pages = isset($_GET['pages']) ? (int)$_GET['pages'] : 3;
 	$type  = isset($_GET['type']) && isset(search_types()[$_GET['type']]) ? $_GET['type'] : 'all';
+
+	// What CoL makes of a printed name (before part, which it can be narrowed by)
+	if (isset($_GET['name']))
+	{
+		try
+		{
+			$context = isset($_GET['page']) ? 'page_' . (int)$_GET['page'] : (isset($_GET['part']) ? 'part_' . (int)$_GET['part'] : '');
+			$list = name_to_jsonld(trim($_GET['name']), $context);
+			send_json($list->numberOfItems > 0 ? 200 : 404, $list);
+		}
+		catch (Exception $e)
+		{
+			send_json(502, array('error' => $e->getMessage()));
+		}
+		return;
+	}
 
 	if (isset($_GET['title']))
 	{
@@ -134,27 +152,12 @@ function main()
 		return;
 	}
 
-	// What CoL makes of a printed name
-	if (isset($_GET['name']))
-	{
-		try
-		{
-			$list = name_to_jsonld(trim($_GET['name']), isset($_GET['page']) ? (int)$_GET['page'] : 0);
-			send_json($list->numberOfItems > 0 ? 200 : 404, $list);
-		}
-		catch (Exception $e)
-		{
-			send_json(502, array('error' => $e->getMessage()));
-		}
-		return;
-	}
-
 	// Pages about a taxon, and its place in the tree
 	if (isset($_GET['taxon']))
 	{
 		try
 		{
-			send_json(200, search_taxon(parse_taxon_path($_GET['taxon']), $q, $from, 20, $pages));
+			send_json(200, search_taxon(parse_taxon_path($_GET['taxon']), $q, $from, 20, $pages, !empty($_GET['mentions'])));
 		}
 		catch (Exception $e)
 		{
