@@ -1143,14 +1143,140 @@ function search_taxon($path, $q = '', $from = 0, $size = 20, $pages_per_result =
 }
 
 //----------------------------------------------------------------------------------------
-// The taxa called $name (ignoring case and accents) that pages are about, for going to a
-// taxon by name: path => the taxon with its ancestors (see taxon_with_ancestors()).
-// From the index alone: pages whose about_names has the name, then, in their
+// The documents for a scientific name printed in BHL (type "name", see name_document() in
+// bhlcol/classify.php), matched ignoring case and accents: usually one, more if the
+// name is printed with different capitals
+function name_records($name)
+{
+	global $config;
+
+	$elastic = new ElasticSearch($config['elastic_options']);
+
+	$resp = $elastic->send('POST', '_search', json_encode(array(
+		'size'    => 10,
+		'_source' => array('name', 'name_ids', 'about_labels', 'usages'),
+		'query'   => array('bool' => array('filter' => array(
+			array('term' => array('type' => 'name')),
+			array('term' => array('name.sort' => trim($name))),
+		))),
+	)));
+
+	if ($resp[0] != 200)
+	{
+		throw new Exception('Search failed (HTTP ' . $resp[0] . ')');
+	}
+
+	$records = array();
+	foreach ($resp[1]->hits->hits as $hit)
+	{
+		$records[] = $hit->_source;
+	}
+
+	return $records;
+}
+
+//----------------------------------------------------------------------------------------
+// The taxa a printed name can be, from its documents (see name_records()), as path =>
+// the accepted taxon with its ancestors (see taxon_with_ancestors()). If the name is not
+// the accepted name (a synonym), the taxon's alternateName is the name as CoL spells it
+// and its description says what it is, e.g. "Pinna pectinata is a synonym of Atrina
+// pectinata".
+function taxa_for_printed_name($records)
+{
+	$result = array();
+
+	foreach ($records as $record)
+	{
+		$labels = taxon_labels_from_source(isset($record->about_labels) ? $record->about_labels : null);
+
+		foreach ($record->usages as $usage)
+		{
+			if (isset($result[$usage->path]))
+			{
+				continue;
+			}
+
+			$taxon = taxon_with_ancestors($usage->path, $labels);
+
+			if ($usage->id != $usage->accepted_id)
+			{
+				$taxon->alternateName = $usage->name;
+				$taxon->description = $usage->name . ' is ' . (preg_match('/^[aeiou]/', $usage->status) ? 'an ' : 'a ')
+					. $usage->status . ' of ' . $taxon->name;
+			}
+
+			$result[$usage->path] = $taxon;
+		}
+	}
+
+	return $result;
+}
+
+//----------------------------------------------------------------------------------------
+// The taxa called $name, for going to a taxon by name: path => the taxon with its
+// ancestors (see taxon_with_ancestors()). First as a name printed in BHL, which may be
+// a synonym (see taxa_for_printed_name()); failing that, as a name on pages' lineages
+// (see taxon_paths_from_lineages()). From the index alone. A homonym (Morus the bird
+// and the plant) gives a path for each.
+function taxon_paths_for_name($name)
+{
+	$result = taxa_for_printed_name(name_records($name));
+
+	return count($result) > 0 ? $result : taxon_paths_from_lineages($name);
+}
+
+//----------------------------------------------------------------------------------------
+// What the Catalogue of Life makes of a name printed in BHL, as JSON-LD: an ItemList
+// (named by the name) of the taxa it can be, each the accepted Taxon with its lineage
+// (see taxa_for_printed_name()). With $pageid (BHL's PageID), a homonym is narrowed to
+// the taxa that page was resolved to (its name_ids), if any. Empty if CoL does not
+// have the name.
+function name_to_jsonld($name, $pageid = 0)
+{
+	global $config;
+
+	$taxa = taxa_for_printed_name(name_records($name));
+
+	if ($pageid && count($taxa) > 1)
+	{
+		$elastic = new ElasticSearch($config['elastic_options']);
+		$docs = fetch_docs($elastic, array('page_' . $pageid), array('name_ids'));
+		$page_ids = isset($docs['page_' . $pageid]->name_ids) ? $docs['page_' . $pageid]->name_ids : array();
+
+		$on_page = array_filter($taxa, function ($taxon) use ($page_ids) {
+			return in_array(basename($taxon->id), $page_ids);
+		});
+		if (count($on_page) > 0)
+		{
+			$taxa = $on_page;
+		}
+	}
+
+	$list = new stdclass;
+	$list->{'@context'} = create_context();
+	$list->type = 'ItemList';
+	$list->name = $name;
+	$list->numberOfItems = count($taxa);
+	$list->itemListElement = array();
+
+	$position = 1;
+	foreach ($taxa as $taxon)
+	{
+		$list->itemListElement[] = (object)array('type' => 'ListItem', 'position' => $position++, 'item' => $taxon);
+	}
+
+	return $list;
+}
+
+//----------------------------------------------------------------------------------------
+// The taxa called $name (ignoring case and accents) that pages are about, as path =>
+// the taxon with its ancestors (see taxon_with_ancestors()), for taxa that are not
+// printed in any page's text but are on lineages (a family, say). From the index alone: pages whose about_names has the name, then, in their
 // about_labels, the ID with that name, and its path in their about_path. A homonym
 // (Morus the bird and the plant) gives one path for each that pages are about; each
 // round leaves out the paths already found, so a rarer homonym is not crowded out.
 // Only accepted names are on paths, so a synonym finds nothing.
-function taxon_paths_for_name($name)
+function taxon_paths_from_lineages($name)
 {
 	global $config;
 

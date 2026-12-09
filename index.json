@@ -57,7 +57,8 @@
       "name_ids":        { "type": "keyword" },
       "about_path":      { "type": "keyword" },
       "about_labels":    { "type": "object", "enabled": false },
-      "about_names":     { "type": "keyword", "normalizer": "sort" }
+      "about_names":     { "type": "keyword", "normalizer": "sort" },
+      "usages":          { "type": "object", "enabled": false }
     }
   }
 }

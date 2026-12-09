@@ -1848,8 +1848,9 @@ function display_taxon_name($taxon, $with_rank = true)
 // at $path, its lineage and its children with counts, which are links further down; on
 // the right the articles and volumes with pages about it, as in text search (from
 // search_taxon()'s JSON-LD, as api.php?taxon= gives). $q narrows both to pages with those
-// words. $name goes to the taxon a name places in CoL (or, for a homonym, offers each).
-function display_taxa($path, $q, $from, $name = '')
+// words. $name goes to the taxon a name places in CoL (or, for a homonym, offers each);
+// if the name is a synonym, the page says so ($as, the name the reader asked for).
+function display_taxa($path, $q, $from, $name = '', $as = '')
 {
 	global $config;
 
@@ -1862,7 +1863,13 @@ function display_taxa($path, $q, $from, $name = '')
 		$choices = taxon_paths_for_name($name);
 		if (count($choices) == 1)
 		{
-			header('Location: ' . taxa_url(key($choices), $q), true, 302);
+			$taxon = reset($choices);
+			$url = taxa_url(key($choices), $q);
+			if (isset($taxon->alternateName))
+			{
+				$url .= '&as=' . rawurlencode($name);
+			}
+			header('Location: ' . $url, true, 302);
 			return;
 		}
 	}
@@ -1904,7 +1911,7 @@ function display_taxa($path, $q, $from, $name = '')
 	{
 		if (count($choices) == 0)
 		{
-			echo '<p class="hit-meta">No taxon called ' . htmlspecialchars($name) . ' in the Catalogue of Life.</p>';
+			echo '<p class="hit-meta">No taxon called ' . htmlspecialchars($name) . ': it is not a name the Catalogue of Life has among those found in the text.</p>';
 		}
 		else
 		{
@@ -1920,9 +1927,10 @@ function display_taxa($path, $q, $from, $name = '')
 					array_unshift($lineage, $t->parentTaxon->name);
 				}
 				$context = array_slice($lineage, 1, 2);
-				echo '<li><a href="' . htmlspecialchars(taxa_url($choice_path, $q)) . '">'
+				$href = taxa_url($choice_path, $q) . (isset($taxon->alternateName) ? '&as=' . rawurlencode($name) : '');
+				echo '<li><a href="' . htmlspecialchars($href) . '"' . (isset($taxon->description) ? ' title="' . htmlspecialchars($taxon->description) . '"' : '') . '>'
 					. '<span class="facet-name">' . display_taxon_name($taxon)
-					. ' <span class="taxon-rank">' . htmlspecialchars(implode(', ', $context)) . '</span></span></a></li>';
+					. ' <span class="taxon-rank">' . htmlspecialchars(implode(', ', $context)) . (isset($taxon->alternateName) ? ' (as ' . htmlspecialchars($taxon->alternateName) . ')' : '') . '</span></span></a></li>';
 			}
 			echo '</ul>';
 		}
@@ -1948,6 +1956,20 @@ function display_taxa($path, $q, $from, $name = '')
 		echo '</ul>';
 
 		echo '<h3 class="taxon-current">' . ($path ? display_taxon_name($node) : 'All taxa') . '</h3>';
+
+		// Arrived here by a name that is not this taxon's accepted name
+		if ($path && $as != '' && strcasecmp($as, $node->name) != 0)
+		{
+			$status = 'another name for';
+			foreach (taxon_paths_for_name($as) as $p => $t)
+			{
+				if ($p == $path && isset($t->description))
+				{
+					$status = preg_replace('/^.* is (an? .*) of .*$/', '$1 of', $t->description);
+				}
+			}
+			echo '<p class="hit-meta"><i>' . htmlspecialchars($as) . '</i> is ' . htmlspecialchars($status) . ' ' . display_taxon_name($node, false) . ' in the Catalogue of Life.</p>';
+		}
 		echo '<p class="hit-meta">' . number_format($node->numberOfItems) . ' page' . ($node->numberOfItems == 1 ? '' : 's') . ' about ' . ($path ? 'it' : 'a taxon');
 		if ($path)
 		{
@@ -2410,8 +2432,9 @@ function main()
 		$query = isset($_GET['q']) ? trim($_GET['q']) : '';
 		$from  = isset($_GET['from']) ? max(0, (int)$_GET['from']) : 0;
 		$name  = isset($_GET['name']) ? trim($_GET['name']) : '';
+		$as    = isset($_GET['as']) ? trim($_GET['as']) : '';
 
-		display_taxa(parse_taxon_path($_GET['taxon']), $query, $from, $name);
+		display_taxa(parse_taxon_path($_GET['taxon']), $query, $from, $name, $as);
 		exit(0);
 	}
 

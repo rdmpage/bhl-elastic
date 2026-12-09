@@ -15,6 +15,8 @@
 //   php load-annotations.php --classify          re-match pages' names to the Catalogue
 //                                                of Life, then roll up (after a new CoL
 //                                                release, or a change to classify.php)
+//   php load-annotations.php --names             a document for each scientific name
+//                                                on pages that CoL has (see below)
 //   php load-annotations.php --item 309167       re-tag one item's pages and roll up
 //                                                (after taxonfinder changes, to check)
 //
@@ -30,6 +32,12 @@
 //                name_ids of its pages, and about_ fields from its pages' name_ids,
 //                and take them from any that no longer have any. Run after
 //                load-metadata.php, which replaces part and item documents.
+//   --names      write a document (type "name", see name_document() in
+//                bhlcol/classify.php) for each distinct name on pages that CoL has:
+//                its status, accepted taxon and lineage, so the website can go from a
+//                printed name (a synonym, say) to its taxon without col.db. Documents
+//                for names no longer on any page, or no longer in CoL, are deleted. Run
+//                after --tag or --classify (or a load), and after a new CoL release.
 //   --slice i/n  tag (or classify) only slice i of n of the pages (Elasticsearch sliced search), to
 //                run several at once
 //   --item N     tag only the pages of item N (BHL's number); with no --tag or --rollup,
@@ -357,6 +365,144 @@ function classify_pages($elastic, $limit, $dry_run, $slice, $itemid = 0)
 }
 
 //----------------------------------------------------------------------------------------
+// Index documents, as id => document (replacing any with that id)
+function send_documents($elastic, $docs, $dry_run)
+{
+	if ($dry_run || count($docs) == 0)
+	{
+		return;
+	}
+
+	$lines = array();
+	foreach ($docs as $id => $doc)
+	{
+		$lines[] = json_encode(array('index' => array('_id' => $id)));
+		$lines[] = json_encode($doc, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+	}
+
+	list($code, $response) = $elastic->send('POST', '_bulk', implode("\n", $lines) . "\n", 'application/x-ndjson');
+
+	if ($code != 200 || !$response || !empty($response->errors))
+	{
+		throw new Exception('Bulk index failed with HTTP ' . $code . ': ' . substr(json_encode($response), 0, 1000));
+	}
+}
+
+//----------------------------------------------------------------------------------------
+// A document for each distinct name on pages that CoL has (see name_document() in
+// bhlcol/classify.php), and none for any other name
+function build_names($elastic, $limit, $dry_run)
+{
+	$stats = array('names' => 0, 'in_col' => 0, 'synonyms' => 0, 'homonyms' => 0, 'deleted' => 0);
+	$started = microtime(true);
+
+	// Ids written, to delete the rest after
+	$written = array();
+
+	$after = null;
+	do
+	{
+		$composite = array(
+			'size'    => 5000,
+			'sources' => array(array('name' => array('terms' => array('field' => 'names')))),
+		);
+		if ($after)
+		{
+			$composite['after'] = $after;
+		}
+
+		$resp = $elastic->send('POST', '_search', json_encode(array(
+			'size'  => 0,
+			'query' => array('term' => array('type' => 'page')),
+			'aggs'  => array('names' => array('composite' => $composite)),
+		)));
+		if ($resp[0] != 200)
+		{
+			throw new Exception('Search failed (HTTP ' . $resp[0] . '): ' . json_encode($resp[1]));
+		}
+
+		$agg     = $resp[1]->aggregations->names;
+		$buckets = $agg->buckets;
+		$after   = isset($agg->after_key) ? $agg->after_key : null;
+
+		$docs = array();
+		foreach ($buckets as $bucket)
+		{
+			$name = (string)$bucket->key->name;
+			$stats['names']++;
+
+			$doc = name_document($name);
+			if ($doc)
+			{
+				$stats['in_col']++;
+				if (count($doc['usages']) > 1)
+				{
+					$stats['homonyms']++;
+				}
+				elseif ($doc['usages'][0]['id'] != $doc['usages'][0]['accepted_id'])
+				{
+					$stats['synonyms']++;
+				}
+
+				$id = name_document_id($name);
+				$docs[$id] = $doc;
+				$written[$id] = true;
+			}
+
+			if ($limit && $stats['names'] >= $limit)
+			{
+				$after = null;
+				break;
+			}
+		}
+
+		send_documents($elastic, $docs, $dry_run);
+
+		if ($stats['names'] % 100000 < count($buckets))
+		{
+			fwrite(STDERR, sprintf("%s names, %s in CoL, %.1f min\n",
+				number_format($stats['names']), number_format($stats['in_col']), (microtime(true) - $started) / 60));
+		}
+	}
+	while ($after);
+
+	// Documents for names that are no longer on a page or in CoL (not after --limit,
+	// which leaves most names unvisited)
+	if (!$limit)
+	{
+		$stale = array();
+		scan($elastic, array('term' => array('type' => 'name')), false, function ($hits) use (&$stale, $written) {
+			foreach ($hits as $hit)
+			{
+				if (!isset($written[$hit->_id]))
+				{
+					$stale[] = $hit->_id;
+				}
+			}
+		}, 5000);
+
+		$stats['deleted'] = count($stale);
+
+		if (!$dry_run)
+		{
+			foreach (array_chunk($stale, 1000) as $chunk)
+			{
+				$lines = array();
+				foreach ($chunk as $id)
+				{
+					$lines[] = json_encode(array('delete' => array('_id' => $id)));
+				}
+				$elastic->send('POST', '_bulk', implode("\n", $lines) . "\n", 'application/x-ndjson');
+			}
+		}
+	}
+
+	$stats['minutes'] = round((microtime(true) - $started) / 60, 1);
+
+	return $stats;
+}
+
+//----------------------------------------------------------------------------------------
 // Give parts and items the distinct locations, names, new_names and name_ids of their
 // pages, and an about_path from how many of their pages each taxon is on
 function rollup($elastic, $dry_run)
@@ -475,11 +621,14 @@ function rollup($elastic, $dry_run)
 
 //----------------------------------------------------------------------------------------
 
-$options = getopt('', array('tag', 'classify', 'rollup', 'slice:', 'limit:', 'dry-run', 'item:'));
+$options = getopt('', array('tag', 'classify', 'rollup', 'names', 'slice:', 'limit:', 'dry-run', 'item:'));
 
+// --names is a step of its own; otherwise as before: tag and roll up, unless told
+// which; classify and roll up (not when classifying one slice of several)
+$do_names    = isset($options['names']);
 $do_classify = isset($options['classify']);
-$do_tag      = isset($options['tag']) || (!isset($options['rollup']) && !$do_classify);
-$do_rollup   = isset($options['rollup']) || (!isset($options['tag']) && !($do_classify && isset($options['slice'])));
+$do_tag      = isset($options['tag']) || (!isset($options['rollup']) && !$do_classify && !$do_names);
+$do_rollup   = isset($options['rollup']) || (!isset($options['tag']) && !$do_names && !($do_classify && isset($options['slice'])));
 $limit     = isset($options['limit']) ? (int)$options['limit'] : 0;
 $dry_run   = isset($options['dry-run']);
 $itemid    = isset($options['item']) ? (int)$options['item'] : 0;
@@ -508,6 +657,7 @@ if (!$dry_run)
 		'about_path'  => array('type' => 'keyword'),
 		'about_labels' => array('type' => 'object', 'enabled' => false),
 		'about_names' => array('type' => 'keyword', 'normalizer' => 'sort'),
+		'usages'      => array('type' => 'object', 'enabled' => false),
 	))));
 	if ($resp[0] != 200)
 	{
@@ -523,6 +673,11 @@ if ($do_tag)
 if ($do_classify)
 {
 	echo 'Classify: ' . json_encode(classify_pages($elastic, $limit, $dry_run, $slice, $itemid)) . "\n";
+}
+
+if ($do_names)
+{
+	echo 'Names: ' . json_encode(build_names($elastic, $limit, $dry_run)) . "\n";
 }
 
 if ($do_rollup)

@@ -302,6 +302,8 @@ $cases = array(
 	'browse titles: 1890s, zoolog'      => function () { return run_search('titles', 'zoolog', 0, 48, 3, array('decade' => 1890)); },
 	'taxon: Gulella'                    => function () { return search_taxon(key(taxon_paths_for_name('Gulella')), '', 0, 20, 3); },
 	'taxon: top of the tree'            => function () { return search_taxon(null, '', 0, 20, 3); },
+	'name: Pinna pectinata (synonym)'   => function () { return name_to_jsonld('Pinna pectinata'); },
+	'name: Morus (homonym)'             => function () { return name_to_jsonld('Morus'); },
 	'title 9243'                        => function () { return get_title(9243); },
 	'item 19398'                        => function () { return get_item(19398); },
 	'item 222763'                       => function () { return get_item(222763); },

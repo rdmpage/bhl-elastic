@@ -374,6 +374,75 @@ function taxon_labels($ids)
 }
 
 //----------------------------------------------------------------------------------------
+// The Elasticsearch id of a name's document (see name_document()): fixed by the name as
+// taxonfinder gives it, so the website can fetch the documents for a page's names in one
+// request
+function name_document_id($name)
+{
+	return 'name_' . md5($name);
+}
+
+//----------------------------------------------------------------------------------------
+// A document for a scientific name found in BHL text, so the website can say what CoL
+// makes of it without col.db: null if CoL does not have it. One document per name, a
+// homonym's holding every taxon it can be (see match_name(); misapplied names are left
+// out).
+//
+//   type          "name"
+//   name          the name as taxonfinder gives it (so it can be found from pages'
+//                 names), with name.sort for lookup ignoring case and accents
+//   name_ids      the accepted ID of each taxon it can be
+//   about_path    every prefix of those taxa's lineages (see page_taxa()), so names in
+//                 a taxon can be found as pages are
+//   about_labels  the name and rank of each ID in about_path
+//   usages        stored, not indexed: for each taxon it can be, {id: the CoL name
+//                 usage, name: as CoL spells it, status (accepted, provisionally
+//                 accepted, synonym, ambiguous synonym), accepted_id, path: the
+//                 accepted taxon's lineage, IDs joined by "/"}, accepted first
+function name_document($name)
+{
+	$usages   = array();
+	$lineages = array();
+	$ids      = array();
+
+	foreach (match_name($name) as $hit)
+	{
+		if (!$hit->path)
+		{
+			continue;
+		}
+
+		$path = json_decode($hit->path);
+
+		$usages[] = array(
+			'id'          => (string)$hit->ID,
+			'name'        => $hit->name,
+			'status'      => $hit->status,
+			'accepted_id' => (string)$hit->acceptedID,
+			'path'        => implode(TAXON_PATH_SEPARATOR, $path),
+		);
+		$lineages[] = $path;
+		$ids[] = (string)$hit->acceptedID;
+	}
+
+	if (count($usages) == 0)
+	{
+		return null;
+	}
+
+	$about = about_fields($lineages);
+
+	return array(
+		'type'         => 'name',
+		'name'         => $name,
+		'name_ids'     => $ids,
+		'about_path'   => $about['about_path'],
+		'about_labels' => $about['about_labels'],
+		'usages'       => $usages,
+	);
+}
+
+//----------------------------------------------------------------------------------------
 // test: php classify.php "Morus" "Larus argentatus" ...
 if (PHP_SAPI == 'cli' && realpath($argv[0]) == __FILE__)
 {

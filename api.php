@@ -23,6 +23,11 @@
 //                                       its ancestors and its children with counts as the
 //                                       list's about; add q to search them; taxon= alone
 //                                       gives the top of the tree)
+//   api.php?name=Pinna+pectinata       (what the Catalogue of Life makes of a name printed
+//                                       in BHL: the taxa it can be, each the accepted
+//                                       taxon with its lineage; a synonym's alternateName
+//                                       and description say so; add page=N to narrow a
+//                                       homonym to what that page was resolved to)
 //   api.php?part=431953&format=csl      (the article as CSL-JSON, for citations; also
 //                                       sent for Accept: application/vnd.citationstyles.csl+json)
 
@@ -121,6 +126,21 @@ function main()
 			{
 				send_json(200, $part);
 			}
+		}
+		catch (Exception $e)
+		{
+			send_json(502, array('error' => $e->getMessage()));
+		}
+		return;
+	}
+
+	// What CoL makes of a printed name
+	if (isset($_GET['name']))
+	{
+		try
+		{
+			$list = name_to_jsonld(trim($_GET['name']), isset($_GET['page']) ? (int)$_GET['page'] : 0);
+			send_json($list->numberOfItems > 0 ? 200 : 404, $list);
 		}
 		catch (Exception $e)
 		{
