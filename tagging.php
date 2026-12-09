@@ -30,9 +30,17 @@
 //                here (see is_new_name()); and uncertainty, taxonfinder's list of
 //                doubts the author marks, each {qualifier ("gen. inc." for "(?)"
 //                after the genus), applies_to, verbatim, start, end}.
+//   name_ids     the accepted Catalogue of Life ID of each name CoL has (homonyms
+//                settled by the page's other names, or left out), keyword
+//   about_path   the lineages the page is about (the clades holding most of its
+//                names), every prefix as IDs joined by "/", keyword; see
+//                bhlcol/classify.php
+//   about_labels the name and rank of each ID in about_path, stored but not indexed
+//   about_names  those names, keyword (case and accents folded)
 
 require_once (dirname(__FILE__) . '/config.inc.php');
 require_once (dirname(__FILE__) . '/geotag.php');
+require_once (dirname(__FILE__) . '/bhlcol/classify.php');
 
 //----------------------------------------------------------------------------------------
 // One taxonfinder, as loading its dictionaries takes a moment and 100 MB
@@ -136,7 +144,8 @@ function page_names($text)
 // with nothing being null, so it can be used as a partial update that also clears them
 function page_fields($text)
 {
-	$fields = array('locations' => null, 'names' => null, 'new_names' => null, 'annotations' => null);
+	$fields = array('locations' => null, 'names' => null, 'new_names' => null, 'annotations' => null,
+		'name_ids' => null, 'about_path' => null, 'about_labels' => null, 'about_names' => null);
 	$annotations = array();
 
 	$geo = page_geo($text);
@@ -149,6 +158,9 @@ function page_fields($text)
 	list($names, $new_names, $name_annotations) = page_names($text);
 	if (count($names) > 0)     { $fields['names'] = $names; }
 	if (count($new_names) > 0) { $fields['new_names'] = $new_names; }
+
+	// What CoL makes of the names
+	$fields = array_merge($fields, page_taxa($names));
 
 	// In the order they appear
 	$annotations = array_merge($annotations, $name_annotations);

@@ -743,6 +743,69 @@
 	margin: 0.5em 0;
 }
 
+/* the taxon browser: lineage, the taxon, its children (as facets), beside results */
+.taxon-lineage {
+	list-style: none;
+	margin: 1em 0 0 0;
+	padding: 0;
+	font-size: 0.85em;
+}
+
+.taxon-lineage li {
+	padding: 0.05em 0;
+}
+
+.taxon-lineage li + li::before {
+	content: "↳ ";
+	color: var(--muted-text);
+}
+
+.taxon-lineage a {
+	color: var(--text);
+	text-decoration: none;
+}
+
+.taxon-lineage a:hover {
+	text-decoration: underline;
+}
+
+.taxon-current {
+	font-size: 1.1em !important;
+}
+
+.taxon-rank {
+	color: var(--muted-text);
+	font-size: 0.85em;
+	font-style: normal;
+}
+
+.taxon-path {
+	margin: 0.2em 0;
+	font-size: 0.8em;
+	color: var(--muted-text);
+	line-height: 1.5;
+}
+
+.taxon-path a {
+	color: var(--muted-text);
+	text-decoration: none;
+	white-space: nowrap;
+}
+
+.taxon-path a:hover {
+	color: var(--text);
+	text-decoration: underline;
+}
+
+.title-summary .taxon-path {
+	font-size: 1em;
+	margin: 0 0 0.2em 0;
+}
+
+.taxon-words {
+	margin-top: 1em;
+}
+
 /* the map of points in the text: the map beside the list of what is in view */
 .map-layout {
 	display: grid;

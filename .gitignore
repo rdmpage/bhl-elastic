@@ -25,3 +25,7 @@ bhl-ocr-store/*
 # Page images for layout detection (testsets/layout/pages.tsv lists them, and
 # layout-sample.php --images gets them again)
 testsets/layout/images/
+
+# The Catalogue of Life subset built by bhlcol/import.php (about 2 GB)
+bhlcol/col.db
+bhlcol/col.db-*

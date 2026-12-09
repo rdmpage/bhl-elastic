@@ -18,6 +18,11 @@
 //                                       like a text search; add q to search them)
 //   api.php?type=map&bbox=-180,-90,180,90&zoom=2   (how many such pages there are in
 //                                       each part of the map, as GeoJSON; q as above)
+//   api.php?taxon=CS5HF/N/M2L           (pages about a taxon, a path of Catalogue of Life
+//                                       IDs, grouped like a text search, with the taxon,
+//                                       its ancestors and its children with counts as the
+//                                       list's about; add q to search them; taxon= alone
+//                                       gives the top of the tree)
 //   api.php?part=431953&format=csl      (the article as CSL-JSON, for citations; also
 //                                       sent for Accept: application/vnd.citationstyles.csl+json)
 
@@ -116,6 +121,20 @@ function main()
 			{
 				send_json(200, $part);
 			}
+		}
+		catch (Exception $e)
+		{
+			send_json(502, array('error' => $e->getMessage()));
+		}
+		return;
+	}
+
+	// Pages about a taxon, and its place in the tree
+	if (isset($_GET['taxon']))
+	{
+		try
+		{
+			send_json(200, search_taxon(parse_taxon_path($_GET['taxon']), $q, $from, 20, $pages));
 		}
 		catch (Exception $e)
 		{

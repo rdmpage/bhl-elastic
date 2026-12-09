@@ -12,4 +12,8 @@ putenv('ELASTIC_PASSWORD=');
 // Where taxonfinder-php is (for loading names; see tagging.php)
 // putenv('TAXONFINDER=/path/to/taxonfinder-php');
 
+// The folder of Catalogue of Life releases (ColDP TSV exports) that bhlcol/import.php
+// reads; the release is set in bhlcol/config.inc.php
+// putenv('COL_BASEDIR=/path/to/catalogue-of-life-releases');
+
 ?>

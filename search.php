@@ -249,6 +249,46 @@ function container_titleid($container, $titleids, $docs)
 // A part (article, chapter...) as JSON-LD. Volume and issue are nested as
 // isPartOf: PublicationIssue -> PublicationVolume -> Periodical, leaving out levels
 // we have no value for.
+// What a part or item is about, from its about_path and about_labels (see
+// bhlcol/classify.php): each of its lineages as a Taxon (the deepest clade), with its
+// ancestors as a chain of parentTaxon, each with its path as identifier, so it can link
+// to the taxon browser. New names (see add_taxa_jsonld() in records.php) also go in
+// about, but have no identifier.
+function about_taxa_jsonld($about_path, $about_labels)
+{
+	// The lineages are the paths no other path extends
+	$leaves = array();
+	foreach ($about_path as $path)
+	{
+		$leaf = true;
+		foreach ($about_path as $other)
+		{
+			if (strpos($other, $path . '/') === 0)
+			{
+				$leaf = false;
+				break;
+			}
+		}
+		if ($leaf)
+		{
+			$leaves[] = $path;
+		}
+	}
+
+	$labels = taxon_labels_from_source($about_labels);
+
+	$taxa = array();
+	foreach ($leaves as $path)
+	{
+		$taxa[] = taxon_with_ancestors($path, $labels);
+	}
+
+	return $taxa;
+}
+
+//----------------------------------------------------------------------------------------
+// An article (a BHL part) as JSON-LD; about is what it is about taxonomically, if
+// known (see about_taxa_jsonld())
 function part_to_jsonld($id, $part, $titleids, $docs)
 {
 	$work = new stdclass;
@@ -284,6 +324,7 @@ function part_to_jsonld($id, $part, $titleids, $docs)
 		if (isset($part->pages))     { $work->pagination = str_replace('--', '–', $part->pages); }
 		if (isset($part->thumbnail)) { $work->thumbnailUrl = $part->thumbnail; }
 		if (isset($part->doi))       { $work->sameAs = 'https://doi.org/' . $part->doi; }
+		if (isset($part->about_path)) { $work->about = about_taxa_jsonld($part->about_path, isset($part->about_labels) ? $part->about_labels : null); }
 
 		// Container: the journal named on the part, which is one of the BHL titles its
 		// item belongs to, or else the item's titles
@@ -347,6 +388,7 @@ function item_to_jsonld($id, $item, $titleids, $docs)
 		if (isset($item->volume))    { $work->volumeNumber = $item->volume; }
 		if (isset($item->year))      { $work->datePublished = (string)$item->year; }
 		if (isset($item->thumbnail)) { $work->thumbnailUrl = $item->thumbnail; }
+		if (isset($item->about_path)) { $work->about = about_taxa_jsonld($item->about_path, isset($item->about_labels) ? $item->about_labels : null); }
 	}
 
 	$work->isPartOf = $titles;
@@ -391,8 +433,9 @@ function parse_bbox($value)
 
 //----------------------------------------------------------------------------------------
 // The query for text search (see search_text()), and for the map (see map_grid()):
-// pages with the words of $q, and, with $bbox, a point in that area
-function text_query($q, $bbox = null)
+// pages with the words of $q, and, with $bbox, a point in that area, and, with $taxon (a
+// path, see parse_taxon_path()), about that taxon or one below it
+function text_query($q, $bbox = null, $taxon = null)
 {
 	$query = array(
 		'bool' => array(
@@ -418,6 +461,11 @@ function text_query($q, $bbox = null)
 			'top_left'     => array('lat' => $bbox[3], 'lon' => $bbox[0]),
 			'bottom_right' => array('lat' => $bbox[1], 'lon' => $bbox[2]),
 		)));
+	}
+
+	if ($taxon)
+	{
+		$query['bool']['filter'][] = array('term' => array('about_path' => $taxon));
 	}
 
 	return $query;
@@ -509,8 +557,9 @@ function map_grid($q, $bbox, $zoom)
 //
 // With $bbox (see parse_bbox()), only pages with a point (a latitude and longitude pair
 // in their text, see geotag.php) in that area; $q can then be empty, for all of them,
-// newest first.
-function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = null)
+// newest first. Likewise with $taxon (see parse_taxon_path()), only pages about that
+// taxon or one below it.
+function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = null, $taxon = null)
 {
 	global $config;
 
@@ -521,7 +570,7 @@ function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = n
 	$query = array(
 		'from' => $from,
 		'size' => $size,
-		'query' => text_query($q, $bbox),
+		'query' => text_query($q, $bbox, $taxon),
 		'_source' => false,
 		'collapse' => array(
 			'field' => 'group',
@@ -570,12 +619,19 @@ function search_text($q, $from = 0, $size = 20, $pages_per_result = 3, $bbox = n
 	}
 
 	$docs = fetch_docs($elastic, $ids,
-		array('name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail'));
+		array('name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail', 'about_path', 'about_labels'));
 
 	$list = new stdclass;
 	$list->{'@context'} = create_context();
 	$list->type = 'ItemList';
-	$list->name = trim($q) == '' ? 'Pages with points in an area' : 'Search results for "' . $q . '"';
+	if (trim($q) != '')
+	{
+		$list->name = 'Search results for "' . $q . '"';
+	}
+	else
+	{
+		$list->name = $taxon ? 'Pages about a taxon' : 'Pages with points in an area';
+	}
 	$list->numberOfItems = $resp[1]->aggregations->groups->value;
 	$list->itemListElement = array();
 
@@ -656,7 +712,7 @@ function search_articles($q, $from = 0, $size = 20)
 		'size' => $size,
 		'track_total_hits' => true,
 		'query' => article_query($q),
-		'_source' => array('titleid', 'name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail'),
+		'_source' => array('titleid', 'name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail', 'about_path', 'about_labels'),
 	);
 
 	$resp = $elastic->send('POST', '_search', json_encode($query));
@@ -905,6 +961,250 @@ function search_titles($q, $from = 0, $size = 20, $filters = array())
 	}
 
 	return $list;
+}
+
+//----------------------------------------------------------------------------------------
+// A taxon path from a URL parameter: CoL IDs from the root joined by "/", as in pages'
+// about_path (see bhlcol/classify.php), e.g. "CS5HF/N/CH2". null for anything else,
+// which means the top of the tree.
+function parse_taxon_path($value)
+{
+	$value = trim((string)$value, " /");
+
+	return preg_match('/^[A-Za-z0-9]+(\/[A-Za-z0-9]+)*$/', $value) ? $value : null;
+}
+
+//----------------------------------------------------------------------------------------
+// Labels for taxa from a document's about_labels (see bhlcol/classify.php), as ID =>
+// array(name, rank). The website labels paths from these, never from col.db, which is
+// for the pipeline only.
+function taxon_labels_from_source($about_labels, $labels = array())
+{
+	foreach ((array)$about_labels as $id => $label)
+	{
+		$label = (object)$label;
+		$labels[(string)$id] = array(isset($label->name) ? $label->name : (string)$id, isset($label->rank) ? $label->rank : '');
+	}
+
+	return $labels;
+}
+
+//----------------------------------------------------------------------------------------
+// A taxon as JSON-LD: a schema.org Taxon named and ranked as in CoL, its id the CoL page,
+// identifier its path (what browsing and api.php?taxon= take). A taxon with no label is
+// named by its ID.
+function taxon_to_jsonld($path, $labels)
+{
+	$ids = explode('/', $path);
+	$id  = end($ids);
+
+	$taxon = new stdclass;
+	$taxon->id         = 'https://www.catalogueoflife.org/data/taxon/' . $id;
+	$taxon->type       = 'Taxon';
+	$taxon->identifier = $path;
+	$taxon->name       = isset($labels[$id]) ? $labels[$id][0] : $id;
+	if (isset($labels[$id]) && $labels[$id][1] != '')
+	{
+		$taxon->taxonRank = $labels[$id][1];
+	}
+
+	return $taxon;
+}
+
+//----------------------------------------------------------------------------------------
+// The taxon at $path with its ancestors as a chain of parentTaxon, nearest first (as
+// schema.org's parentTaxon is the direct parent)
+function taxon_with_ancestors($path, $labels)
+{
+	$parts = explode('/', $path);
+	$taxon = taxon_to_jsonld($path, $labels);
+
+	$child = $taxon;
+	for ($i = count($parts) - 1; $i > 0; $i--)
+	{
+		$child->parentTaxon = taxon_to_jsonld(implode('/', array_slice($parts, 0, $i)), $labels);
+		$child = $child->parentTaxon;
+	}
+
+	return $taxon;
+}
+
+//----------------------------------------------------------------------------------------
+// A place in the taxonomic tree of what pages are about (see bhlcol/classify.php): the
+// taxon at $path (or, with no path, the top of the tree), its ancestors (parentTaxon,
+// nearest first; each has its own), and its children that pages are about, with counts
+// (childTaxon, most pages first). Only branches with pages are in the tree, so this
+// needs nothing but the index: the names come from the about_labels of a page about
+// the taxon, and of one page about each child.
+//
+// The taxon and each child is also an ItemList whose numberOfItems is the number of
+// pages about it (at it or below). A page can be about more than one child, and about
+// the taxon itself and none of its children, so the children's counts need not add up
+// to the taxon's. With $q, only pages with those words count.
+function taxon_node($q, $path, $max_children = 200)
+{
+	global $config;
+
+	$elastic = new ElasticSearch($config['elastic_options']);
+
+	// Paths are letters, digits and "/" (see parse_taxon_path()), none special in a
+	// regular expression
+	$include = $path ? $path . '/[^/]+' : '[^/]+';
+
+	$query = array(
+		'size'    => $path ? 1 : 0,
+		'_source' => array('about_labels'),
+		'query'   => text_query($q, null, $path),
+		'aggs'    => array(
+			'children' => array(
+				'terms' => array('field' => 'about_path', 'include' => $include, 'size' => $max_children),
+				'aggs'  => array('label' => array('top_hits' => array('size' => 1, '_source' => array('about_labels')))),
+			),
+		),
+		'track_total_hits' => true,
+	);
+
+	// At the top, count only pages that have a classification
+	if (!$path)
+	{
+		$query['query']['bool']['filter'][] = array('exists' => array('field' => 'about_path'));
+	}
+
+	$resp = $elastic->send('POST', '_search', json_encode($query));
+
+	if ($resp[0] != 200)
+	{
+		throw new Exception('Search failed (HTTP ' . $resp[0] . ')');
+	}
+
+	$buckets = $resp[1]->aggregations->children->buckets;
+
+	// Names and ranks for the path (from a page about the taxon) and the children (from
+	// a page about each)
+	$labels = array();
+	foreach ($resp[1]->hits->hits as $hit)
+	{
+		$labels = taxon_labels_from_source(isset($hit->_source->about_labels) ? $hit->_source->about_labels : null, $labels);
+	}
+	foreach ($buckets as $bucket)
+	{
+		foreach ($bucket->label->hits->hits as $hit)
+		{
+			$labels = taxon_labels_from_source(isset($hit->_source->about_labels) ? $hit->_source->about_labels : null, $labels);
+		}
+	}
+
+	if ($path)
+	{
+		$node = taxon_with_ancestors($path, $labels);
+	}
+	else
+	{
+		$node = new stdclass;
+		$node->type = 'Taxon';
+		$node->name = 'All taxa';
+	}
+	$node->type = array($node->type, 'ItemList');
+	$node->numberOfItems = $resp[1]->hits->total->value;
+
+	$node->childTaxon = array();
+	foreach ($buckets as $bucket)
+	{
+		$child = taxon_to_jsonld($bucket->key, $labels);
+		$child->type = array($child->type, 'ItemList');
+		$child->numberOfItems = $bucket->doc_count;
+		$node->childTaxon[] = $child;
+	}
+
+	return $node;
+}
+
+//----------------------------------------------------------------------------------------
+// Pages about a taxon (at $path or below; see taxon_node()), grouped into articles and
+// volumes as for text search, with the taxon and its place in the tree as the list's
+// about. $q narrows them to pages with those words.
+function search_taxon($path, $q = '', $from = 0, $size = 20, $pages_per_result = 3)
+{
+	$list = search_text($q, $from, $size, $pages_per_result, null, $path);
+
+	if (!$path)
+	{
+		// search_text() with no words and no taxon would list every page
+		$list->numberOfItems = 0;
+		$list->itemListElement = array();
+	}
+
+	// Also a Collection (a CreativeWork), which schema.org allows an about, as the title
+	// browser's lists are
+	$list->type  = array('ItemList', 'Collection');
+	$list->about = taxon_node($q, $path);
+
+	return $list;
+}
+
+//----------------------------------------------------------------------------------------
+// The taxa called $name (ignoring case and accents) that pages are about, for going to a
+// taxon by name: path => the taxon with its ancestors (see taxon_with_ancestors()).
+// From the index alone: pages whose about_names has the name, then, in their
+// about_labels, the ID with that name, and its path in their about_path. A homonym
+// (Morus the bird and the plant) gives one path for each that pages are about; each
+// round leaves out the paths already found, so a rarer homonym is not crowded out.
+// Only accepted names are on paths, so a synonym finds nothing.
+function taxon_paths_for_name($name)
+{
+	global $config;
+
+	$elastic = new ElasticSearch($config['elastic_options']);
+
+	$fold = function ($s) {
+		$t = @iconv('UTF-8', 'ASCII//TRANSLIT', $s);
+		return strtolower(trim($t !== false ? $t : $s));
+	};
+	$wanted = $fold($name);
+
+	$result = array();
+
+	for ($round = 0; $round < 5; $round++)
+	{
+		$query = array(
+			'size'    => 20,
+			'_source' => array('about_path', 'about_labels'),
+			'query'   => array('bool' => array('filter' => array(array('term' => array('about_names' => $name))))),
+		);
+		if (count($result) > 0)
+		{
+			$query['query']['bool']['must_not'] = array(array('terms' => array('about_path' => array_keys($result))));
+		}
+
+		$resp = $elastic->send('POST', '_search', json_encode($query));
+		if ($resp[0] != 200)
+		{
+			throw new Exception('Search failed (HTTP ' . $resp[0] . ')');
+		}
+
+		$found = false;
+		foreach ($resp[1]->hits->hits as $hit)
+		{
+			$labels = taxon_labels_from_source(isset($hit->_source->about_labels) ? $hit->_source->about_labels : null);
+			foreach ($hit->_source->about_path as $path)
+			{
+				$parts = explode('/', $path);
+				$id = end($parts);
+				if (!isset($result[$path]) && isset($labels[$id]) && $fold($labels[$id][0]) == $wanted)
+				{
+					$result[$path] = taxon_with_ancestors($path, $labels);
+					$found = true;
+				}
+			}
+		}
+
+		if (!$found)
+		{
+			break;
+		}
+	}
+
+	return $result;
 }
 
 //----------------------------------------------------------------------------------------

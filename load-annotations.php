@@ -12,6 +12,9 @@
 //   php load-annotations.php --tag --slice 0/4   a quarter of the pages; run 0/4 to 3/4
 //                                                side by side, then --rollup
 //   php load-annotations.php --tag --limit 10000 --dry-run
+//   php load-annotations.php --classify          re-match pages' names to the Catalogue
+//                                                of Life, then roll up (after a new CoL
+//                                                release, or a change to classify.php)
 //   php load-annotations.php --item 309167       re-tag one item's pages and roll up
 //                                                (after taxonfinder changes, to check)
 //
@@ -20,10 +23,14 @@
 //                annotations (see tagging.php), and take them from pages that no
 //                longer have any. Only pages that change are updated, so a re-run is
 //                cheap.
-//   --rollup     give each part and item the distinct locations, names and new_names
-//                of its pages, and take them from any that no longer have any. Run
-//                after load-metadata.php, which replaces part and item documents.
-//   --slice i/n  tag only slice i of n of the pages (Elasticsearch sliced search), to
+//   --classify   give each page with names its name_ids and about_ fields (see
+//                bhlcol/classify.php) from the names already in the index, without
+//                running taxonfinder again. Only pages that change are updated.
+//   --rollup     give each part and item the distinct locations, names, new_names and
+//                name_ids of its pages, and about_ fields from its pages' name_ids,
+//                and take them from any that no longer have any. Run after
+//                load-metadata.php, which replaces part and item documents.
+//   --slice i/n  tag (or classify) only slice i of n of the pages (Elasticsearch sliced search), to
 //                run several at once
 //   --item N     tag only the pages of item N (BHL's number); with no --tag or --rollup,
 //                also roll up (which is always the whole index)
@@ -49,9 +56,12 @@ require_once (dirname(__FILE__) . '/config.inc.php');
 require_once (dirname(__FILE__) . '/elastic.php');
 require_once (dirname(__FILE__) . '/tagging.php');
 
-// The fields tagging adds to pages; all but annotations are rolled up
-define('TAG_FIELDS', 'locations,names,new_names,annotations');
-define('ROLLUP_FIELDS', 'locations,names,new_names');
+// The fields tagging adds to pages; all but annotations and the about_ fields are rolled
+// up as they are (parts and items get about_ fields of their own, from name_ids)
+define('TAG_FIELDS', 'locations,names,new_names,annotations,name_ids,about_path,about_labels,about_names');
+define('ROLLUP_FIELDS', 'locations,names,new_names,name_ids');
+define('CLASSIFY_FIELDS', 'name_ids,about_path,about_labels,about_names');
+define('ABOUT_FIELDS', 'about_path,about_labels,about_names');
 
 //----------------------------------------------------------------------------------------
 // Call $callback with each batch of hits for $query, read from a point in time;
@@ -252,13 +262,112 @@ function tag_pages($elastic, $limit, $dry_run, $slice, $itemid = 0)
 }
 
 //----------------------------------------------------------------------------------------
-// Give parts and items the distinct locations, names and new_names of their pages
+// The values rolled up for one field (see rollup()): objects as they are, strings from
+// the keys they are stored under (as strings, as PHP makes keys like "123" integers)
+function rollup_values($by_key)
+{
+	if (!$by_key)
+	{
+		return null;
+	}
+
+	if (is_object(reset($by_key)))
+	{
+		return array_values($by_key);
+	}
+
+	return array_map('strval', array_keys($by_key));
+}
+
+//----------------------------------------------------------------------------------------
+// Give every page with names (or one slice of them) its name_ids and about_path, from
+// the names it has, and take them from pages that no longer have names
+function classify_pages($elastic, $limit, $dry_run, $slice, $itemid = 0)
+{
+	$stats = array('pages' => 0, 'with_taxa' => 0, 'names' => 0, 'name_ids' => 0, 'changed' => 0, 'unchanged' => 0);
+	$started = microtime(true);
+	$fields  = explode(',', CLASSIFY_FIELDS);
+
+	$query = array('bool' => array(
+		'filter' => array(array('term' => array('type' => 'page'))),
+		'should' => array(
+			array('exists' => array('field' => 'names')),
+			array('exists' => array('field' => 'name_ids')),
+		),
+		'minimum_should_match' => 1,
+	));
+	if ($itemid)
+	{
+		$query['bool']['filter'][] = array('term' => array('itemid' => 'item_' . $itemid));
+	}
+
+	scan($elastic, $query, array_merge(array('names'), $fields), function ($hits) use ($elastic, $limit, $dry_run, $fields, &$stats, $started) {
+		$updates = array();
+
+		foreach ($hits as $hit)
+		{
+			$stats['pages']++;
+
+			$names = isset($hit->_source->names) ? $hit->_source->names : array();
+			$new   = page_taxa($names);
+
+			$stats['names'] += count($names);
+			if ($new['name_ids'])
+			{
+				$stats['with_taxa']++;
+				$stats['name_ids'] += count($new['name_ids']);
+			}
+
+			$old = array();
+			foreach ($fields as $field)
+			{
+				$old[$field] = isset($hit->_source->{$field}) ? $hit->_source->{$field} : null;
+			}
+
+			if (canonical_json($old) == canonical_json($new))
+			{
+				$stats['unchanged']++;
+			}
+			else
+			{
+				$stats['changed']++;
+				$updates[$hit->_id] = $new;
+			}
+
+			if ($limit && $stats['pages'] >= $limit)
+			{
+				break;
+			}
+		}
+
+		send_updates($elastic, $updates, $dry_run);
+
+		if ($stats['pages'] % 50000 < count($hits))
+		{
+			fwrite(STDERR, sprintf("%s pages, %s with CoL taxa, %.1f min\n",
+				number_format($stats['pages']), number_format($stats['with_taxa']), (microtime(true) - $started) / 60));
+		}
+
+		return !($limit && $stats['pages'] >= $limit);
+	}, 1000, $slice);
+
+	$stats['minutes'] = round((microtime(true) - $started) / 60, 1);
+
+	return $stats;
+}
+
+//----------------------------------------------------------------------------------------
+// Give parts and items the distinct locations, names, new_names and name_ids of their
+// pages, and an about_path from how many of their pages each taxon is on
 function rollup($elastic, $dry_run)
 {
 	$fields = explode(',', ROLLUP_FIELDS);
 
 	// Values by part and by item: owner => field => key => value
 	$values = array();
+
+	// Pages per taxon by part and by item, for about_path: owner => accepted ID => pages
+	$taxon_pages = array();
 
 	$should = array();
 	foreach ($fields as $field)
@@ -271,7 +380,7 @@ function rollup($elastic, $dry_run)
 		'minimum_should_match' => 1,
 	));
 
-	scan($elastic, $query, array_merge($fields, array('partid', 'itemid')), function ($hits) use (&$values, $fields) {
+	scan($elastic, $query, array_merge($fields, array('partid', 'itemid')), function ($hits) use (&$values, &$taxon_pages, $fields) {
 		foreach ($hits as $hit)
 		{
 			$owners = isset($hit->_source->partid) ? $hit->_source->partid : array();
@@ -288,7 +397,21 @@ function rollup($elastic, $dry_run)
 					$key = is_object($value) ? $value->lat . ',' . $value->lon : $value;
 					foreach ($owners as $owner)
 					{
-						$values[$owner][$field][$key] = $value;
+						if ($field == 'name_ids')
+						{
+							// Pages per taxon; the distinct name_ids are its keys
+							$taxon_pages[$owner][$value] = isset($taxon_pages[$owner][$value]) ? $taxon_pages[$owner][$value] + 1 : 1;
+						}
+						elseif (is_object($value))
+						{
+							$values[$owner][$field][$key] = $value;
+						}
+						else
+						{
+							// A string is its own key; storing it again as the value
+							// doubled the memory, which ran out over the whole index
+							$values[$owner][$field][$key] = true;
+						}
 					}
 				}
 			}
@@ -299,9 +422,10 @@ function rollup($elastic, $dry_run)
 	// should not
 	$stale = array();
 
+	$stale_should = array_merge($should, array(array('exists' => array('field' => 'about_path'))));
 	$query = array('bool' => array(
 		'filter' => array(array('terms' => array('type' => array('part', 'item')))),
-		'should' => $should,
+		'should' => $stale_should,
 		'minimum_should_match' => 1,
 	));
 
@@ -318,6 +442,7 @@ function rollup($elastic, $dry_run)
 	$stats = array('parts' => 0, 'items' => 0, 'missing' => 0, 'removed' => count($stale));
 
 	$updates = array();
+	// An owner whose pages have names CoL places has names too, so is in $values
 	foreach ($values as $id => $by_field)
 	{
 		$stats[strpos($id, 'part_') === 0 ? 'parts' : 'items']++;
@@ -325,8 +450,12 @@ function rollup($elastic, $dry_run)
 		$update = array();
 		foreach ($fields as $field)
 		{
-			$update[$field] = isset($by_field[$field]) ? array_values($by_field[$field]) : null;
+			$update[$field] = rollup_values(isset($by_field[$field]) ? $by_field[$field] : null);
 		}
+		$update['name_ids']   = isset($taxon_pages[$id]) ? rollup_values($taxon_pages[$id]) : null;
+		$update = array_merge($update, isset($taxon_pages[$id])
+			? about_fields_for_ids($taxon_pages[$id])
+			: array_fill_keys(explode(',', ABOUT_FIELDS), null));
 		$updates[$id] = $update;
 
 		if (count($updates) == 200)
@@ -337,7 +466,7 @@ function rollup($elastic, $dry_run)
 	}
 	foreach ($stale as $id)
 	{
-		$updates[$id] = array_fill_keys($fields, null);
+		$updates[$id] = array_fill_keys(array_merge($fields, explode(',', ABOUT_FIELDS)), null);
 	}
 	$stats['missing'] += send_updates($elastic, $updates, $dry_run);
 
@@ -346,10 +475,11 @@ function rollup($elastic, $dry_run)
 
 //----------------------------------------------------------------------------------------
 
-$options = getopt('', array('tag', 'rollup', 'slice:', 'limit:', 'dry-run', 'item:'));
+$options = getopt('', array('tag', 'classify', 'rollup', 'slice:', 'limit:', 'dry-run', 'item:'));
 
-$do_tag    = isset($options['tag']) || !isset($options['rollup']);
-$do_rollup = isset($options['rollup']) || !isset($options['tag']);
+$do_classify = isset($options['classify']);
+$do_tag      = isset($options['tag']) || (!isset($options['rollup']) && !$do_classify);
+$do_rollup   = isset($options['rollup']) || (!isset($options['tag']) && !($do_classify && isset($options['slice'])));
 $limit     = isset($options['limit']) ? (int)$options['limit'] : 0;
 $dry_run   = isset($options['dry-run']);
 $itemid    = isset($options['item']) ? (int)$options['item'] : 0;
@@ -374,6 +504,10 @@ if (!$dry_run)
 		'names'       => array('type' => 'keyword'),
 		'new_names'   => array('type' => 'keyword'),
 		'annotations' => array('type' => 'object', 'enabled' => false),
+		'name_ids'    => array('type' => 'keyword'),
+		'about_path'  => array('type' => 'keyword'),
+		'about_labels' => array('type' => 'object', 'enabled' => false),
+		'about_names' => array('type' => 'keyword', 'normalizer' => 'sort'),
 	))));
 	if ($resp[0] != 200)
 	{
@@ -384,6 +518,11 @@ if (!$dry_run)
 if ($do_tag)
 {
 	echo 'Pages: ' . json_encode(tag_pages($elastic, $limit, $dry_run, $slice, $itemid)) . "\n";
+}
+
+if ($do_classify)
+{
+	echo 'Classify: ' . json_encode(classify_pages($elastic, $limit, $dry_run, $slice, $itemid)) . "\n";
 }
 
 if ($do_rollup)

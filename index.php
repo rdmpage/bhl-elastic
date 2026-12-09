@@ -329,6 +329,36 @@ function display_result_page($page, $manifest = '', $q = '')
 // pages. $readable is the set of articles we can show in the page viewer (see
 // works_with_manifests() in manifest.php); their matching pages open there too, with
 // the search $q run inside them.
+// What a work is about taxonomically (see about_taxa_jsonld() in search.php): each
+// lineage as a line of links from the top down, each step going to that taxon in the
+// taxon browser. Empty if there is none.
+function about_lineages_html($work)
+{
+	$lines = array();
+
+	foreach (isset($work->about) ? $work->about : array() as $taxon)
+	{
+		// New names are in about too, without a path
+		if (!isset($taxon->identifier))
+		{
+			continue;
+		}
+
+		$lineage = array();
+		for ($t = $taxon; $t; $t = isset($t->parentTaxon) ? $t->parentTaxon : null)
+		{
+			array_unshift($lineage, '<a href="' . htmlspecialchars(taxa_url($t->identifier)) . '"'
+				. (isset($t->taxonRank) ? ' title="' . htmlspecialchars($t->taxonRank) . '"' : '') . '>'
+				. display_taxon_name((object)array('name' => $t->name, 'taxonRank' => isset($t->taxonRank) ? $t->taxonRank : ''), false) . '</a>');
+		}
+
+		$lines[] = '<p class="taxon-path">' . implode(' <span aria-hidden="true">›</span> ', $lineage) . '</p>';
+	}
+
+	return implode('', $lines);
+}
+
+//----------------------------------------------------------------------------------------
 function display_result($work, $readable = array(), $q = '')
 {
 	$heading = isset($work->name) ? $work->name : $work->id;
@@ -392,6 +422,8 @@ function display_result($work, $readable = array(), $q = '')
 	}
 
 	echo '<p class="hit-meta">' . display_labels($meta) . '</p>';
+
+	echo about_lineages_html($work);
 
 	// sameAs is one URL for an article, a list for a title
 	$same_as = isset($work->sameAs) ? (array)$work->sameAs : array();
@@ -1475,6 +1507,7 @@ function display_part($partid)
 	display_summary_row('Year', isset($part->datePublished) ? htmlspecialchars($part->datePublished) : '');
 	display_summary_row('Pages', isset($part->pagination) ? htmlspecialchars($part->pagination) : '');
 	display_summary_row('DOI', $doi);
+	display_summary_row('About', about_lineages_html($part));
 	display_summary_row('Scanned in', $item_link);
 	display_summary_row('Scans', number_format($part->numberOfItems) . ' page' . ($part->numberOfItems == 1 ? '' : 's'));
 	display_summary_row('BHL', '<a href="' . htmlspecialchars($part->id) . '">' . htmlspecialchars($part->id) . '</a>');
@@ -1774,6 +1807,233 @@ function display_map_results($q, $bbox, $from, $near = false)
 }
 
 //----------------------------------------------------------------------------------------
+// A link to a place in the taxon browser
+function taxa_url($path, $q = '', $from = 0)
+{
+	$params = array('taxon' => (string)$path);
+	if ($q != '')
+	{
+		$params['q'] = $q;
+	}
+	if ($from > 0)
+	{
+		$params['from'] = $from;
+	}
+
+	return 'index.php?' . http_build_query($params);
+}
+
+//----------------------------------------------------------------------------------------
+// A taxon's name, in italics for genera and below as names are printed, with its rank
+function display_taxon_name($taxon, $with_rank = true)
+{
+	$rank = isset($taxon->taxonRank) ? $taxon->taxonRank : '';
+	$italic = in_array($rank, array('genus', 'subgenus', 'section', 'species', 'subspecies', 'variety', 'form', 'infraspecific name'));
+
+	$html = htmlspecialchars($taxon->name);
+	if ($italic)
+	{
+		$html = '<i>' . $html . '</i>';
+	}
+	if ($with_rank && $rank != '')
+	{
+		$html .= ' <span class="taxon-rank">' . htmlspecialchars($rank) . '</span>';
+	}
+
+	return $html;
+}
+
+//----------------------------------------------------------------------------------------
+// Browse pages by what they are about (see bhlcol/classify.php): on the left the taxon
+// at $path, its lineage and its children with counts, which are links further down; on
+// the right the articles and volumes with pages about it, as in text search (from
+// search_taxon()'s JSON-LD, as api.php?taxon= gives). $q narrows both to pages with those
+// words. $name goes to the taxon a name places in CoL (or, for a homonym, offers each).
+function display_taxa($path, $q, $from, $name = '')
+{
+	global $config;
+
+	$size = 20;
+
+	// Going to a taxon by name
+	$choices = array();
+	if ($name != '')
+	{
+		$choices = taxon_paths_for_name($name);
+		if (count($choices) == 1)
+		{
+			header('Location: ' . taxa_url(key($choices), $q), true, 302);
+			return;
+		}
+	}
+
+	$error = '';
+	$list  = null;
+
+	try
+	{
+		$list = json_decode(json_encode(search_taxon($path, $q, $from, $size)));
+	}
+	catch (Exception $e)
+	{
+		$error = $e->getMessage();
+	}
+
+	$node = $list ? $list->about : null;
+
+	display_html_start(($node && $path ? $node->name . ' - ' : '') . 'Taxa - ' . $config['site_name'], $list);
+	display_navbar('');
+	display_main_start();
+
+	echo '<div class="browser">';
+	echo '<div class="browser-columns">';
+
+	// The tree
+	echo '<aside class="facets taxon-tree">';
+
+	echo '<form method="get" action="index.php">';
+	echo '<input type="hidden" name="taxon" value="">';
+	if ($q != '')
+	{
+		echo '<input type="hidden" name="q" value="' . htmlspecialchars($q) . '">';
+	}
+	echo '<input class="facet-filter" type="search" name="name" value="' . htmlspecialchars($name) . '" placeholder="Go to a taxon, e.g. Gulella" aria-label="Go to a taxon by name">';
+	echo '</form>';
+
+	if ($name != '')
+	{
+		if (count($choices) == 0)
+		{
+			echo '<p class="hit-meta">No taxon called ' . htmlspecialchars($name) . ' in the Catalogue of Life.</p>';
+		}
+		else
+		{
+			echo '<h3>Which ' . htmlspecialchars($name) . '?</h3>';
+			echo '<ul class="facet">';
+			foreach ($choices as $choice_path => $taxon)
+			{
+				// Where it is: the second and third levels of its lineage (kingdom and
+				// phylum, under a domain)
+				$lineage = array();
+				for ($t = $taxon; isset($t->parentTaxon); $t = $t->parentTaxon)
+				{
+					array_unshift($lineage, $t->parentTaxon->name);
+				}
+				$context = array_slice($lineage, 1, 2);
+				echo '<li><a href="' . htmlspecialchars(taxa_url($choice_path, $q)) . '">'
+					. '<span class="facet-name">' . display_taxon_name($taxon)
+					. ' <span class="taxon-rank">' . htmlspecialchars(implode(', ', $context)) . '</span></span></a></li>';
+			}
+			echo '</ul>';
+		}
+	}
+
+	if ($node)
+	{
+		// Lineage, from the top
+		$lineage = array();
+		$t = $node;
+		while (isset($t->parentTaxon))
+		{
+			$t = $t->parentTaxon;
+			array_unshift($lineage, $t);
+		}
+
+		echo '<ul class="taxon-lineage">';
+		echo '<li><a href="' . htmlspecialchars(taxa_url('', $q)) . '">All taxa</a></li>';
+		foreach ($lineage as $ancestor)
+		{
+			echo '<li><a href="' . htmlspecialchars(taxa_url($ancestor->identifier, $q)) . '">' . display_taxon_name($ancestor) . '</a></li>';
+		}
+		echo '</ul>';
+
+		echo '<h3 class="taxon-current">' . ($path ? display_taxon_name($node) : 'All taxa') . '</h3>';
+		echo '<p class="hit-meta">' . number_format($node->numberOfItems) . ' page' . ($node->numberOfItems == 1 ? '' : 's') . ' about ' . ($path ? 'it' : 'a taxon');
+		if ($path)
+		{
+			echo ' · <a href="' . htmlspecialchars($node->id) . '">CoL</a>';
+		}
+		echo '</p>';
+
+		if (count($node->childTaxon) > 0)
+		{
+			echo '<ul class="facet">';
+			foreach ($node->childTaxon as $child)
+			{
+				echo '<li><a href="' . htmlspecialchars(taxa_url($child->identifier, $q)) . '" title="' . htmlspecialchars($child->name) . '">';
+				echo '<span class="facet-name">' . display_taxon_name($child) . '</span>';
+				echo '<span class="facet-count">' . number_format($child->numberOfItems) . '</span>';
+				echo '</a></li>';
+			}
+			echo '</ul>';
+		}
+	}
+
+	echo '<form class="taxon-words" method="get" action="index.php">';
+	echo '<input type="hidden" name="taxon" value="' . htmlspecialchars((string)$path) . '">';
+	echo '<input class="facet-filter" type="search" name="q" value="' . htmlspecialchars($q) . '" placeholder="Only pages with these words" aria-label="Only pages with these words">';
+	echo '</form>';
+
+	echo '<p class="hit-meta">What pages are about: the clades holding most of the scientific names in their text, by the Catalogue of Life.</p>';
+
+	echo '</aside>';
+
+	// The results
+	echo '<div class="results">';
+
+	if ($error != '')
+	{
+		echo '<div class="error">' . htmlspecialchars($error) . '</div>';
+	}
+	elseif (!$path)
+	{
+		echo '<p class="results-summary">Choose a taxon to see the articles and volumes about it.</p>';
+	}
+	else
+	{
+		$count = count($list->itemListElement);
+		$n     = $list->numberOfItems;
+
+		echo '<p class="results-summary">' . number_format($n) . ' article' . ($n == 1 ? '' : 's') . ' or volume' . ($n == 1 ? '' : 's') . ' with pages about ' . display_taxon_name($node);
+		if ($count > 0)
+		{
+			echo ', showing ' . number_format($from + 1) . '–' . number_format($from + $count);
+		}
+		$api = array('taxon' => $path);
+		if ($q != '')
+		{
+			$api['q'] = $q;
+		}
+		echo ' · <a href="api.php?' . htmlspecialchars(http_build_query($api)) . '">JSON-LD</a></p>';
+
+		$ids = array();
+		foreach ($list->itemListElement as $element)
+		{
+			$ids[] = $element->item->id;
+		}
+		$readable = works_with_manifests($ids);
+
+		foreach ($list->itemListElement as $element)
+		{
+			display_result($element->item, $readable, $q);
+		}
+
+		echo '<div class="pager">';
+		echo '<span>' . ($from > 0 ? '<a href="' . htmlspecialchars(taxa_url($path, $q, max(0, $from - $size))) . '">← Previous</a>' : '') . '</span>';
+		echo '<span>' . ($from + $size < $n ? '<a href="' . htmlspecialchars(taxa_url($path, $q, $from + $size)) . '">Next →</a>' : '') . '</span>';
+		echo '</div>';
+	}
+
+	echo '</div>';
+
+	echo '</div>';
+	echo '</div>';
+
+	display_main_end();
+	display_html_end();
+}
+
+//----------------------------------------------------------------------------------------
 // The scientific names in an article's text (its about and mentions, see
 // add_taxa_jsonld() in records.php): those it publishes as new, each with the pages it
 // is new on, then, folded away, every name it mentions. Each name searches for itself.
@@ -1790,7 +2050,13 @@ function display_part_names($part, $viewer)
 
 	echo '<h2>Names</h2>';
 
-	if (isset($part->about))
+	// The names published as new: about also holds the article's lineages (see
+	// about_taxa_jsonld() in search.php), which have a path as identifier
+	$new = array_values(array_filter(isset($part->about) ? $part->about : array(), function ($taxon) {
+		return !isset($taxon->identifier);
+	}));
+
+	if (count($new) > 0)
 	{
 		// The pages each new name is new on
 		$pages = array();
@@ -1805,10 +2071,10 @@ function display_part_names($part, $viewer)
 			}
 		}
 
-		echo '<p class="hit-meta">' . number_format(count($part->about)) . ' name' . (count($part->about) == 1 ? '' : 's')
+		echo '<p class="hit-meta">' . number_format(count($new)) . ' name' . (count($new) == 1 ? '' : 's')
 			. ' marked as new in the text (sp. nov., gen. nov., comb. nov., nom. nov. and so on). Found by machine, so check them against the page.</p>';
 		echo '<ul class="name-list name-list-new">';
-		foreach ($part->about as $taxon)
+		foreach ($new as $taxon)
 		{
 			echo '<li>' . $search($taxon->name);
 			if (isset($pages[$taxon->name]))
@@ -1827,7 +2093,7 @@ function display_part_names($part, $viewer)
 	}
 	sort($names);
 
-	echo '<details class="name-details"' . (isset($part->about) ? '' : ' open') . '>';
+	echo '<details class="name-details"' . (count($new) > 0 ? '' : ' open') . '>';
 	echo '<summary>' . number_format(count($names)) . ' name' . (count($names) == 1 ? '' : 's') . ' mentioned</summary>';
 	echo '<ul class="name-list">';
 	foreach ($names as $name)
@@ -2135,6 +2401,17 @@ function main()
 		{
 			display_map($query);
 		}
+		exit(0);
+	}
+
+	// Browse what pages are about by the Catalogue of Life classification
+	if (isset($_GET['taxon']))
+	{
+		$query = isset($_GET['q']) ? trim($_GET['q']) : '';
+		$from  = isset($_GET['from']) ? max(0, (int)$_GET['from']) : 0;
+		$name  = isset($_GET['name']) ? trim($_GET['name']) : '';
+
+		display_taxa(parse_taxon_path($_GET['taxon']), $query, $from, $name);
 		exit(0);
 	}
 

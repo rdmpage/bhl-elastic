@@ -257,7 +257,8 @@ function add_taxa_jsonld($work, $source)
 		return $list;
 	};
 
-	if (isset($source->new_names)) { $work->about    = $taxa($source->new_names); }
+	// about may already hold the work's lineages (see about_taxa_jsonld() in search.php)
+	if (isset($source->new_names)) { $work->about    = array_merge(isset($work->about) ? $work->about : array(), $taxa($source->new_names)); }
 	if (isset($source->names))     { $work->mentions = $taxa($source->names); }
 }
 
@@ -319,7 +320,7 @@ function get_part($partid)
 
 	$id = 'part_' . (int)$partid;
 
-	$docs = fetch_docs($elastic, array($id), array('itemid', 'titleid', 'seq', 'name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail'));
+	$docs = fetch_docs($elastic, array($id), array('itemid', 'titleid', 'seq', 'name', 'authors', 'container', 'tags', 'volume', 'issue', 'year', 'pages', 'doi', 'thumbnail', 'about_path', 'about_labels'));
 
 	if (!isset($docs[$id]))
 	{

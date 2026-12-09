@@ -53,7 +53,11 @@
       "locations":       { "type": "geo_point" },
       "names":           { "type": "keyword" },
       "new_names":       { "type": "keyword" },
-      "annotations":     { "type": "object", "enabled": false }
+      "annotations":     { "type": "object", "enabled": false },
+      "name_ids":        { "type": "keyword" },
+      "about_path":      { "type": "keyword" },
+      "about_labels":    { "type": "object", "enabled": false },
+      "about_names":     { "type": "keyword", "normalizer": "sort" }
     }
   }
 }
