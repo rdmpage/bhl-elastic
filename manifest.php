@@ -236,6 +236,23 @@ function viewer_url($manifest, $page_url = '', $q = '')
 }
 
 //----------------------------------------------------------------------------------------
+// TIFY (tify.html, a typical IIIF viewer) open at a manifest given relative to this site
+function tify_url($manifest)
+{
+	return 'tify.html?manifest=' . rawurlencode($manifest);
+}
+
+//----------------------------------------------------------------------------------------
+// HTML links to a manifest (as text=line, the default, which suits TIFY) and to TIFY
+// showing it. $kind is 'item' or 'part'.
+function manifest_links_html($kind, $id)
+{
+	$manifest = 'iiif.php?' . $kind . '=' . (int)$id;
+	return '<a href="' . htmlspecialchars($manifest) . '">IIIF manifest</a>'
+		. ' (<a href="' . htmlspecialchars(tify_url($manifest)) . '">view in TIFY</a>)';
+}
+
+//----------------------------------------------------------------------------------------
 // The manifest for a BHL part or item URL, relative to this site, with text as words,
 // as viewer.html wants
 function manifest_path($url)

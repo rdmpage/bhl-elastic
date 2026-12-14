@@ -1,18 +1,43 @@
+<!DOCTYPE html>
 <html>
 <head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TIFY</title>
 <link rel="stylesheet" href="./tify/tify.css">
-
+<style>
+html, body { height: 100%; margin: 0; }
+#tify { height: 100%; }
+#tify-error { font-family: sans-serif; padding: 1em; }
+</style>
 </head>
 <body>
-<div id="tify" style="height: 100%"></div>
+<div id="tify"></div>
 
 <script type="module">
+// TIFY (https://tify.rocks) as a typical IIIF viewer, for checking our manifests.
+// tify.html?manifest=iiif.php%3Fpart%3D431953 opens a manifest, which may be relative
+// to this site or a full URL. TIFY keeps its own state (page, view) in ?tify=...
 import Tify from './tify/tify.js'
 
-new Tify({
-  container: '#tify',
-  manifestUrl: 'http://localhost:4000/iiif.php?item=61794'
-})
+const params   = new URLSearchParams(window.location.search);
+const manifest = params.get('manifest');
+
+if (manifest)
+{
+	const url = new URL(manifest, window.location.href).href;
+	document.title = 'TIFY: ' + manifest;
+	new Tify({
+		container:   '#tify',
+		manifestUrl: url,
+		urlQueryKey: 'tify'
+	});
+}
+else
+{
+	document.getElementById('tify').innerHTML =
+		'<p id="tify-error">Give a manifest, e.g. <a href="?manifest=iiif.php%3Fitem%3D191684">tify.html?manifest=iiif.php?item=191684</a></p>';
+}
 </script>
 
 </body>

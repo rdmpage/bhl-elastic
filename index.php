@@ -1387,7 +1387,7 @@ function display_item($itemid)
 	echo '<p class="results-summary">';
 	if ($readable)
 	{
-		echo '<a href="iiif.php?item=' . (int)$itemid . '">IIIF manifest</a> · ';
+		echo manifest_links_html('item', $itemid) . ' · ';
 	}
 	echo '<a href="api.php?item=' . (int)$itemid . '">JSON-LD</a></p>';
 
@@ -1550,7 +1550,7 @@ function display_part($partid)
 	echo '<p class="results-summary">';
 	if ($viewer)
 	{
-		echo '<a href="iiif.php?part=' . (int)$partid . '">IIIF manifest</a> · ';
+		echo manifest_links_html('part', $partid) . ' · ';
 	}
 	echo '<a href="api.php?part=' . (int)$partid . '">JSON-LD</a></p>';
 
