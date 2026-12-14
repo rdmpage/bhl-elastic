@@ -1,10 +1,10 @@
 # BHL Elastic
 
-This repo explores a version of the Biodiversity Heritage Library (BHL) that uses Elasticsearch as both datastore and search engine. Initially BHL Elastic is limited to the subset of BHL that I used for [BHL Light](https://iphylo.org/bhl-light/), which is an experimental interface to BHL based on CouchDB that I released in 2025. BHL-Light has a little over 2 million scanned pages from BHL.
+This repo explores a version of the Biodiversity Heritage Library (BHL) that uses Elasticsearch as both datastore and search engine. Initially BHL Elastic is limited to the subset of BHL that I used for [BHL Light](https://iphylo.org/bhl-light/), which is an experimental interface to BHL based on CouchDB that I released in 2025. BHL Light has a little over 2 million scanned pages from BHL.
 
-The rationale for using Elasticsearch is that one of the most important things a digital library must offer the user is the ability to find things.
+The rationale for using Elasticsearch is that one of the most important things a digital library must offer the user is the ability to find things, something Elasticsearch excels at.
 
-The use of Elasticsearch doesn’t rule out other approaches, for example I am also exploring RDF, which treats BHL as a graph rather than a collection of searchable text and images. There is a lot of overlap between these projects, for example my goal is for every page in BHL Elastic to be rendered as both HTML and JSON-LD, so implicity everything is RDF.
+The use of Elasticsearch doesn’t rule out other approaches, for example I am also exploring RDF, which treats BHL as a graph rather than a collection of searchable text and images. There is a lot of overlap between these projects, for example my goal is for every page in BHL Elastic to be rendered as both HTML and JSON-LD, so implicitly everything is RDF.
 
 ## File arrangement
 
@@ -25,7 +25,7 @@ Images and OCR text are retrieved from the `images` and `ocr` folders in the AWS
 
 ### Page layout
 
-The [bhl-ocr-store](https://github.com/rdmpage/bhl-ocr-store) generates a local copy of the OCR, with word coordinates, for all items in the Biodiversity Heritage Library. This generates lareg files which are typically stored on an external hard drive. A subset of word coordinates for the items in BHL Elastic is in the local `bhl-ocr-store` folder. The availability of word cordinates enables us to display text on top of scanned images, and also to place text annotations correctly.
+The [bhl-ocr-store](https://github.com/rdmpage/bhl-ocr-store) generates a local copy of the OCR, with word coordinates, for all items in the Biodiversity Heritage Library. This generates large files which are typically stored on an external hard drive. A subset of word coordinates for the items in BHL Elastic is in the local `bhl-ocr-store` folder. The availability of word cordinates enables us to display text on top of scanned images, and also to place text annotations correctly.
 
 
 ## Indexing using Elasticsearch
@@ -33,6 +33,8 @@ The [bhl-ocr-store](https://github.com/rdmpage/bhl-ocr-store) generates a local 
 The first step is to create an Elasticsearch database of information about individual pages. Each page is stored as a JSON document with information about the **item** the page belongs to (a BHL item usually corresponds to a volume in a physical library that has been scanned and put online), the **title(s)** that item, belongs to, and any **parts** the page belongs to. A BHL part is typically either an article or a book chapter, that is, a recognisable chunk of an **item**.
 
 The page document includes a URL for the thumbnail image of the scanned page (on AWS), and the OCR text so that Elasticsearch can index it. It also includes the order in which the page appears in the scanned item (this enables us to order the pages if we want to display an item, as well as construct URLs for images).
+
+We also create Elasticsearch documents for BHL titles, items, and parts. This enables us to do “catalogue” style searches (find articles by title) in addition to full text search.
 
 At this point we have the core of BHL Elastic. In addition to listing search results by page, we can also group pages by clusters of pages, such as BHL item or part. This enables us to simplify search results. For example if five pages in the search results are from the same part, we can display the part as one of the search results, with the individual pages listed as being members of that part. This enables us to avoid one limitation of the current BHL search experience which treats OCR text for the whole item as a single block of text. This can lead to cases where pages that have the exact text being searched for are not the top hits in the search results.
 
@@ -73,7 +75,7 @@ If an item contains parts (i.e., articles), then those parts are included in the
 
 #### Displaying page images
 
-At a minimum the IIIF manifest contains the URL of the full size scanned image on AWS for each page. Note that we don’t support the [IIIF image API](https://iiif.io/api/image/3.0/), we simply provide the largest available image scan. This avoids the need to support the image API and still have a zoomable image. However, if we want to support more sophisticated uses of IIIF, such as [Allmaps](https://allmaps.org), we will need to support the image API.
+At a minimum the IIIF manifest contains the URL of the large version of scanned image on AWS for each page. Note that we don’t support the [IIIF image API](https://iiif.io/api/image/3.0/), we simply provide the largest available image scan. This avoids the need to support the image API and still have a zoomable image. However, if we want to support more sophisticated uses of IIIF, such as [Allmaps](https://allmaps.org), we will need to support the image API.
 
 #### Displaying text
 
@@ -106,7 +108,9 @@ Here is an example of page-level text:
 }
 ```
 
-Note the `textGranularity` field. This uses terms from the IIIF [Text Granularity Extension](https://iiif.io/api/extension/text-granularity/), in the example above, `page`.
+Note the `textGranularity` field. This uses terms from the IIIF [Text Granularity Extension](https://iiif.io/api/extension/text-granularity/), in the example above, `page`. Other levels of granularity are supported, such as line and word. Doing this requires us to know where on the page the text appears.
+
+
 
 ##### Locating text on the page
 
@@ -125,11 +129,20 @@ Annotations in the narrower sense of highlighting taxonomic names or geographic 
 
 #### Geospatial indexing
 
-When we load pages into Elastic we uses a series of regular expressions to locate latitude and longitude pairs. These are added to the document…
+When we load pages into Elastic we uses a series of regular expressions to locate latitude and longitude pairs. These are added to the Elasticsearch document for the corresponding page in the following format:
+
+This means we can search BHL content geospatially, for example by finding references within a bounding box. We make use of this in the web interface to BHL Elastic where the list of references displayed changes as the user pans and zooms around the map.
 
 #### Taxonomic indexing
 
-One of the best know features of BHL is the taxonomic indexing of pages, whereby GlobalNames provides a list of all taxonomic names in BHL and the pages that those names appear on.
+One of the best know features of BHL is the taxonomic indexing of pages, whereby GlobalNames provides a list of all taxonomic names in BHL and the pages that those names appear on. In BHL Elastic I use a different approach, using taxonomic f8nder, with is a PHP port of Patrick O’Leary’s taxi finder. The advatnnathe of a bespoke name finder is that it is easy t9 explore how tweaking the code can improve name find8ng.
+
+The taxonomic indexing distinguishes between two kinds of name occurrence, simple name strings, and those with qualifiers such as “sp. nov.”. The later indicate that this is the firs5 time a name has been published.
+
+
+#### Reference matching
+
+One common tsk with bibliographic data is to match reference strings, for example, given this reference from a paper or taxonomic database, do we have that reference in BHL Elastic. To support this we provide a reconciliation API. There is a web interface to this API at match.php. 
 
 
 === claude ===
