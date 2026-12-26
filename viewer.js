@@ -247,6 +247,8 @@
 		if (page.text_el) {
 			page.text_el.remove();
 			page.text_el = null;
+			page.text_spans = null;
+			draw_selection(page, []);
 		}
 		if (page.state === 'full') {
 			if (page.thumbnail) {
@@ -621,6 +623,10 @@
 		var h = page.height;
 		var layer = document.createElement('div');
 		layer.className = 'viewer-text';
+		if (!page.text_lines) {
+			page.text_lines = find_lines(page.text_items);
+		}
+		page.text_spans = [];
 
 		page.text_items.forEach(function (item, i) {
 			var box = item.box;
@@ -635,6 +641,7 @@
 				span.style.transform = 'scaleX(' + (100 * box[2] / (natural * box[3])) + ')';
 			}
 			layer.appendChild(span);
+			page.text_spans.push(span);
 		});
 
 		var end = document.createElement('div');
@@ -643,7 +650,216 @@
 
 		page.text_el = layer;
 		page.el.appendChild(layer);
+		selection_changed();
 	}
+
+	//------------------------------------------------------------------------------------
+	// Showing what is selected. The browser would paint a box for each piece of text, and
+	// as the OCR's boxes fit their letters ("no" is lower than "By") the result is ragged,
+	// with gaps between words. Instead its own highlight is hidden (viewer.css) and one
+	// shape is drawn round the selected text of each page. An idea from textglide,
+	// https://github.com/exezbcz/textglide; see also selection-shape.js.
+
+	function middle_of(values) {
+		return values.slice().sort(function (a, b) { return a - b; })[Math.floor(values.length / 2)];
+	}
+
+	// The lines the pieces of text are in, as { first, last (indexes of its pieces), left,
+	// top, right, bottom, height }. They are worked out for the whole page, not for what is
+	// selected, so that lines already selected do not move as the selection grows. A gap
+	// as wide as between columns, or in a table, starts a new line.
+	function find_lines(items) {
+		var lines = [];
+		items.forEach(function (item, i) {
+			var b = item.box;
+			var line = lines[lines.length - 1];
+			var last = i > 0 ? items[i - 1] : null;
+			if (last && text_separator(last, item) === ' ' && b[1] + b[3] > last.box[1] + last.box[3] / 2
+				&& b[0] - last.box[0] - last.box[2] < 2 * Math.max(b[3], last.box[3])) {
+				line.last = i;
+			} else {
+				lines.push({ first: i, last: i });
+			}
+		});
+
+		lines.forEach(function (line) {
+			var boxes = items.slice(line.first, line.last + 1).map(function (item) { return item.box; });
+			// Leaving out anything much taller than the rest: a brace, a large initial
+			var usual = middle_of(boxes.map(function (b) { return b[3]; }));
+			var fit = boxes.filter(function (b) { return b[3] <= 1.6 * usual; });
+			line.left = Math.min.apply(null, boxes.map(function (b) { return b[0]; }));
+			line.right = Math.max.apply(null, boxes.map(function (b) { return b[0] + b[2]; }));
+			line.top = Math.min.apply(null, fit.map(function (b) { return b[1]; }));
+			line.bottom = Math.max.apply(null, fit.map(function (b) { return b[1] + b[3]; }));
+			line.height = line.bottom - line.top;
+		});
+		if (lines.length === 0) {
+			return lines;
+		}
+		var usual = middle_of(lines.map(function (line) { return line.height; }));
+
+		// Lines near each other meet halfway; otherwise there is a little space around them
+		var tops = lines.map(function (line) { return line.top - 0.12 * usual; });
+		var bottoms = lines.map(function (line) { return line.bottom + 0.12 * usual; });
+		lines.forEach(function (line, i) {
+			var below = -1;
+			lines.forEach(function (other, j) {
+				if (Math.min(line.right, other.right) > Math.max(line.left, other.left)
+					&& other.top + other.bottom > line.top + line.bottom + Math.min(line.height, other.height)
+					&& (below < 0 || other.top < lines[below].top)) {
+					below = j;
+				}
+			});
+			if (below >= 0 && lines[below].top - line.bottom < 1.2 * usual) {
+				var meet = (line.bottom + lines[below].top) / 2;
+				bottoms[i] = meet;
+				tops[below] = meet;
+			}
+		});
+		lines.forEach(function (line, i) {
+			line.top = tops[i];
+			line.bottom = bottoms[i];
+		});
+
+		// Ends of lines that nearly line up, do
+		[['left', 1], ['right', -1]].forEach(function (side) {
+			var start = null;
+			lines.slice().sort(function (a, b) {
+				return side[1] * (a[side[0]] - b[side[0]]);
+			}).forEach(function (line) {
+				var at = line[side[0]];
+				if (start === null || Math.abs(at - start) > 0.5 * usual) {
+					start = at;
+				}
+				line[side[0]] = start;
+			});
+		});
+		return lines;
+	}
+
+	// The part of a piece of text that is in a range, as [start, end], or null if none is
+	function selected_part(range, span) {
+		if (!range.intersectsNode(span)) {
+			return null;
+		}
+		var length = span.textContent.length;
+		function offset(container, at) {
+			return container.nodeType === Node.TEXT_NODE ? at : (at > 0 ? length : 0);
+		}
+		var start = span.contains(range.startContainer) ? offset(range.startContainer, range.startOffset) : 0;
+		var end = span.contains(range.endContainer) ? offset(range.endContainer, range.endOffset) : length;
+		return end > start ? [start, end] : null;
+	}
+
+	// How far across a piece of text its first n characters reach, from 0 to 1
+	function text_fraction(text, n) {
+		return measure.measureText(text.slice(0, n)).width / (measure.measureText(text).width || 1);
+	}
+
+	// The boxes, [left, top, right, bottom], of what is selected on a page, one per line
+	function selected_boxes(page, range) {
+		// The first and last pieces the range reaches: they are in the page's order, and
+		// asking the browser about every piece is slow on a page with many
+		var spans = page.text_spans;
+		function first_where(test) {
+			var low = 0;
+			var high = spans.length;
+			while (low < high) {
+				var mid = (low + high) >> 1;
+				if (test(spans[mid])) {
+					high = mid;
+				} else {
+					low = mid + 1;
+				}
+			}
+			return low;
+		}
+		var first = first_where(function (span) {
+			return range.comparePoint(span, span.childNodes.length) >= 0;
+		});
+		var last = first_where(function (span) {
+			return range.comparePoint(span, 0) > 0;
+		}) - 1;
+
+		var boxes = [];
+		page.text_lines.forEach(function (line) {
+			var box = null;
+			for (var i = Math.max(line.first, first); i <= Math.min(line.last, last); i++) {
+				var part = i > first && i < last ? [0, page.text_items[i].text.length] : selected_part(range, spans[i]);
+				if (!part) {
+					continue;
+				}
+				var item = page.text_items[i];
+				var b = item.box;
+				var left = i === line.first ? line.left : b[0];
+				var right = i === line.last ? line.right : b[0] + b[2];
+				if (part[0] > 0) {
+					left = b[0] + b[2] * text_fraction(item.text, part[0]);
+				}
+				if (part[1] < item.text.length) {
+					right = b[0] + b[2] * text_fraction(item.text, part[1]);
+				}
+				if (!box) {
+					box = [left, line.top, right, line.bottom];
+				}
+				box[0] = Math.min(box[0], left);
+				box[2] = Math.max(box[2], right);
+				// Something taller than its line
+				if (b[3] > 1.6 * line.height) {
+					boxes.push([left, b[1], right, b[1] + b[3]]);
+				}
+			}
+			if (box) {
+				boxes.push(box);
+			}
+		});
+		return boxes;
+	}
+
+	// Draw the shape round boxes on a page, beneath its text; none removes it
+	function draw_selection(page, boxes) {
+		if (boxes.length === 0) {
+			if (page.selection_el) {
+				page.selection_el.remove();
+				page.selection_el = null;
+			}
+			return;
+		}
+		if (!page.selection_el) {
+			var ns = 'http://www.w3.org/2000/svg';
+			var svg = document.createElementNS(ns, 'svg');
+			svg.setAttribute('class', 'viewer-selection');
+			svg.setAttribute('viewBox', '0 0 ' + page.width + ' ' + page.height);
+			svg.setAttribute('preserveAspectRatio', 'none');
+			svg.setAttribute('aria-hidden', 'true');
+			svg.appendChild(document.createElementNS(ns, 'path'));
+			page.selection_el = svg;
+			page.el.insertBefore(svg, page.text_el);
+		}
+		var usual = middle_of(page.text_lines.map(function (line) { return line.height; }));
+		page.selection_el.firstChild.setAttribute('d', window.SelectionShape.outline(boxes, 0.2 * usual));
+	}
+
+	// Redraw, at most once a frame
+	var selection_frame = null;
+
+	function selection_changed() {
+		if (selection_frame !== null) {
+			return;
+		}
+		selection_frame = requestAnimationFrame(function () {
+			selection_frame = null;
+			var selection = window.getSelection();
+			var range = selection && selection.rangeCount > 0 && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+			pages.forEach(function (page) {
+				if (page.text_el) {
+					draw_selection(page, range && range.intersectsNode(page.text_el) ? selected_boxes(page, range) : []);
+				}
+			});
+		});
+	}
+
+	document.addEventListener('selectionchange', selection_changed);
 
 	// Selecting text. Between the pieces of text the pointer is over the layer itself,
 	// and the browser puts the end of the selection at the layer's start, so everything
@@ -716,19 +932,12 @@
 		var parts = [];
 		for (var i = 0; i < spans.length; i++) {
 			var span = spans[i];
-			if (!range.intersectsNode(span)) {
+			var part = selected_part(range, span);
+			if (!part) {
 				continue;
 			}
 			var text = span.textContent;
-			var start = 0;
-			var end = text.length;
-			if (span.contains(range.startContainer)) {
-				start = range.startOffset;
-			}
-			if (span.contains(range.endContainer)) {
-				end = range.endOffset;
-			}
-			parts.push(text.substring(start, end) + (end === text.length ? span.dataset.after : ''));
+			parts.push(text.substring(part[0], part[1]) + (part[1] === text.length ? span.dataset.after : ''));
 		}
 		if (parts.length > 0 && event.clipboardData) {
 			event.clipboardData.setData('text/plain', parts.join('').replace(/\s+$/, ''));

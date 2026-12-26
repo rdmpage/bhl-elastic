@@ -255,7 +255,7 @@ body {
 }
 
 /* Text laid over the image (see draw_text() in viewer.js): invisible, but it can be
-   selected, which shows each word's box */
+   selected */
 .viewer-page {
 	container-type: inline-size;
 }
@@ -295,7 +295,29 @@ body {
 
 .viewer-text span::selection {
 	color: transparent;
-	background-color: rgba(37, 99, 235, 0.3);
+	background-color: transparent;
+}
+
+/* What is selected, as one shape beneath the text (see draw_selection() in viewer.js),
+   in place of the browser's box for each word */
+.viewer-selection {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	pointer-events: none;
+	mix-blend-mode: multiply;
+}
+
+.viewer-selection path {
+	fill: rgba(37, 99, 235, 0.3);
+	fill-rule: evenodd;
+}
+
+@media (forced-colors: active) {
+	.viewer-selection path {
+		fill: Highlight;
+	}
 }
 
 /* Search inside and the page's text, beside the pages on the right, one above the
